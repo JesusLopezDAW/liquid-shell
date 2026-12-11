@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_GRADIENT_STOP, D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1LinearGradientBrush, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Factory, ID2D1RenderTarget,
     ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
@@ -151,4 +152,67 @@ pub fn ring(
 #[allow(dead_code)]
 pub fn hs(s: &str) -> HSTRING {
     HSTRING::from(s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Liquid Glass
+// ---------------------------------------------------------------------------------------------
+
+fn linear(rt: &ID2D1RenderTarget, a: Vector2, b: Vector2, stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1LinearGradientBrush> {
+    let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
+    unsafe {
+        let coll = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+        rt.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: a, endPoint: b },
+            None,
+            &coll,
+        )
+        .ok()
+    }
+}
+
+/// Pinta el cuerpo de cristal líquido sobre el desenfoque de DWM:
+/// cuerpo translúcido, brillo superior, sombra interior inferior y un borde de luz que es
+/// intenso arriba a la izquierda y se apaga hacia abajo, como el canto de un vidrio grueso.
+pub fn liquid_glass(rt: &ID2D1RenderTarget, w: f32, h: f32, radius: f32, s: f32) {
+    let rr = |inset: f32, rad: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: inset, top: inset, right: w - inset, bottom: h - inset },
+        radiusX: (rad - inset).max(0.0),
+        radiusY: (rad - inset).max(0.0),
+    };
+    let top = Vector2 { X: 0.0, Y: 0.0 };
+    let bottom = Vector2 { X: 0.0, Y: h };
+    unsafe {
+        // Cuerpo: un velo blanco muy suave, más denso arriba.
+        if let Some(b) = linear(rt, top, bottom, &[(0.0, color(1.0, 1.0, 1.0, 0.13)), (0.5, color(1.0, 1.0, 1.0, 0.05)), (1.0, color(1.0, 1.0, 1.0, 0.03))]) {
+            rt.FillRoundedRectangle(&rr(0.0, radius), &b);
+        }
+        // Brillo especular en la mitad superior.
+        if let Some(b) = linear(rt, top, Vector2 { X: 0.0, Y: h * 0.55 }, &[(0.0, color(1.0, 1.0, 1.0, 0.16)), (1.0, color(1.0, 1.0, 1.0, 0.0))]) {
+            let r = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: 2.0 * s, top: 1.5 * s, right: w - 2.0 * s, bottom: h * 0.55 },
+                radiusX: radius - 2.0 * s,
+                radiusY: radius - 2.0 * s,
+            };
+            rt.FillRoundedRectangle(&r, &b);
+        }
+        // Sombra interior abajo: da volumen.
+        if let Some(b) = linear(rt, Vector2 { X: 0.0, Y: h * 0.6 }, bottom, &[(0.0, color(0.0, 0.0, 0.0, 0.0)), (1.0, color(0.0, 0.0, 0.0, 0.10))]) {
+            rt.FillRoundedRectangle(&rr(0.0, radius), &b);
+        }
+        // Borde de luz en diagonal.
+        let rim = [
+            (0.0, color(1.0, 1.0, 1.0, 0.85)),
+            (0.28, color(1.0, 1.0, 1.0, 0.30)),
+            (0.62, color(1.0, 1.0, 1.0, 0.10)),
+            (1.0, color(1.0, 1.0, 1.0, 0.42)),
+        ];
+        if let Some(b) = linear(rt, top, Vector2 { X: w * 0.35, Y: h * 1.6 }, &rim) {
+            rt.DrawRoundedRectangle(&rr(0.75 * s, radius), &b, 1.4 * s, None);
+        }
+        // Segundo canto interior, muy tenue: el grosor del vidrio.
+        if let Some(b) = linear(rt, top, bottom, &[(0.0, color(1.0, 1.0, 1.0, 0.14)), (1.0, color(1.0, 1.0, 1.0, 0.04))]) {
+            rt.DrawRoundedRectangle(&rr(2.6 * s, radius), &b, 1.0 * s, None);
+        }
+    }
 }

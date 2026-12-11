@@ -9,7 +9,7 @@ mod apps;
 mod claude;
 mod dock;
 mod gfx;
-mod glass;
+mod glasswin;
 mod icons;
 mod sysinfo;
 mod taskbar;
@@ -286,7 +286,7 @@ fn main() -> windows::core::Result<()> {
         };
         RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
             w!("Vidrio"),
             WS_POPUP,
@@ -303,8 +303,6 @@ fn main() -> windows::core::Result<()> {
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
 
-        // Tinte del cristal: negro azulado con ~29 % de opacidad (AABBGGRR).
-        glass::apply(hwnd, 0x4A20_1C18);
 
         let pid = GetCurrentProcessId();
         let shared: claude::Shared = Default::default();

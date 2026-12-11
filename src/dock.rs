@@ -22,8 +22,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST, IsIconic, KillTimer, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+    GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsIconic, KillTimer,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WS_THICKFRAME,
 };
 use windows::core::Interface;
 use windows_numerics::Vector2;
@@ -33,7 +33,9 @@ use crate::claude::{self, Shared as ClaudeShared, Usage};
 use crate::gfx::{self, Text, color, hex, level_color};
 use crate::icons::IconCache;
 use crate::sysinfo::{self, Clock, Cpu, Ram};
+use crate::glasswin::{Comp, GlassWindow};
 use crate::tooltip::Tooltip;
+use windows::UI::Color;
 
 pub const TIMER_ANIM: usize = 1;
 pub const TIMER_EDGE: usize = 2;
@@ -43,8 +45,8 @@ pub const TIMER_TIP: usize = 4;
 const ICON: f32 = 44.0; // tamaño base de cada elemento, en píxeles lógicos
 const GAP: f32 = 10.0;
 const SEP: f32 = 14.0; // hueco extra donde va el separador apps | widgets
-const PAD_X: f32 = 12.0;
-const PAD_Y: f32 = 13.0;
+const PAD_X: f32 = 16.0;
+const PAD_Y: f32 = 14.0;
 const MARGIN_BOTTOM: f32 = 8.0;
 const HOVER_SCALE: f32 = 1.18;
 const NEIGHBOR_SCALE: f32 = 1.08;
@@ -91,7 +93,8 @@ pub struct Dock {
     d2d: ID2D1Factory,
     text: Text,
     stroke: Option<ID2D1StrokeStyle>,
-    rt: Option<ID2D1HwndRenderTarget>,
+    comp: Comp,
+    glass: GlassWindow,
     bitmaps: HashMap<String, Option<ID2D1Bitmap>>,
     tip: Tooltip,
     hover: Option<usize>,
@@ -109,11 +112,15 @@ pub struct Dock {
     clock: Clock,
     claude_shared: ClaudeShared,
     claude: Option<Usage>,
+    shaped: (i32, i32),
 }
 
 impl Dock {
     pub fn new(hwnd: HWND, own_pid: u32, claude_shared: ClaudeShared) -> windows::core::Result<Self> {
-        let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let comp = Comp::new()?;
+        let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
+        let d2d: ID2D1Factory = comp.factory.cast()?;
+        let tip = Tooltip::new(hwnd, &comp)?;
         let stroke = gfx::round_stroke(&d2d);
         let mut cpu = Cpu::default();
         cpu.sample();
@@ -127,9 +134,10 @@ impl Dock {
             d2d,
             text: Text::new()?,
             stroke,
-            rt: None,
+            comp,
+            glass,
             bitmaps: HashMap::new(),
-            tip: Tooltip::new(hwnd)?,
+            tip,
             hover: None,
             pressed: None,
             foreground: HWND::default(),
@@ -143,6 +151,7 @@ impl Dock {
             clock: sysinfo::clock(),
             claude_shared,
             claude: None,
+            shaped: (0, 0),
         };
         dock.refresh_windows();
         unsafe {
@@ -326,10 +335,17 @@ impl Dock {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, y, r.right - r.left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        if let Some(rt) = &self.rt {
-            let _ = unsafe { rt.Resize(&D2D_SIZE_U { width: (r.right - r.left) as u32, height: h as u32 }) };
+        let w = r.right - r.left;
+        if (w, h) != self.shaped {
+            self.shaped = (w, h);
+            let _ = self.glass.resize(w, h, self.radius_px() as f32);
         }
         self.invalidate();
+    }
+
+    /// Radio de las esquinas de la cápsula, en píxeles.
+    fn radius_px(&self) -> i32 {
+        ((PAD_Y * 2.0 + ICON) * 0.32 * self.scale_dpi).round() as i32
     }
 
     pub fn hit_test(&self, x: i32) -> Option<usize> {
@@ -444,8 +460,7 @@ impl Dock {
         let s = self.scale_dpi;
         let cx = wr.left + (self.center_x(i) * s).round() as i32;
         let bottom = wr.top - (8.0 * s) as i32;
-        let d2d = self.d2d.clone();
-        self.tip.show(&d2d, &mut self.text, &text, cx, bottom, s);
+        self.tip.show(&self.comp, &mut self.text, &text, cx, bottom, s);
     }
 
     fn activate(&mut self, i: usize) {
@@ -511,7 +526,16 @@ impl Dock {
             && r.top < dock.bottom
             && r.bottom > dock.top;
         // Pantalla completa (juegos, vídeos): esconder siempre.
-        let fullscreen = tracked && got && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+        // Una ventana maximizada normal tiene borde redimensionable; un juego o vídeo a pantalla
+        // completa no, y además cubre el monitor entero.
+        let resizable = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
+        let fullscreen = tracked
+            && got
+            && !resizable
+            && r.left <= mon.left
+            && r.top <= mon.top
+            && r.right >= mon.right
+            && r.bottom >= mon.bottom;
         let want_hidden = fullscreen || (overlapped && !cursor_near);
         if want_hidden != self.hidden {
             self.hidden = want_hidden;
@@ -596,33 +620,7 @@ impl Dock {
         }
     }
 
-    fn ensure_target(&mut self) -> windows::core::Result<ID2D1HwndRenderTarget> {
-        if let Some(rt) = &self.rt {
-            return Ok(rt.clone());
-        }
-        let mut rc = RECT::default();
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(self.hwnd, &mut rc)? };
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd: self.hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: (rc.right - rc.left).max(1) as u32,
-                height: (rc.bottom - rc.top).max(1) as u32,
-            },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-        let rt = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hprops)? };
-        self.rt = Some(rt.clone());
-        self.bitmaps.clear();
-        Ok(rt)
-    }
-
-    fn bitmap(&mut self, rt: &ID2D1HwndRenderTarget, source: &str, px: i32) -> Option<ID2D1Bitmap> {
+    fn bitmap(&mut self, rt: &ID2D1RenderTarget, source: &str, px: i32) -> Option<ID2D1Bitmap> {
         if let Some(b) = self.bitmaps.get(source) {
             return b.clone();
         }
@@ -642,35 +640,30 @@ impl Dock {
     }
 
     fn draw(&mut self) -> windows::core::Result<()> {
-        let hrt = self.ensure_target()?;
-        let rt: ID2D1RenderTarget = hrt.cast()?;
+        let (sw, sh) = self.glass.size();
+        if sw <= 1 || sh <= 1 {
+            return Ok(());
+        }
+        let dc = self.glass.begin()?;
+        let rt: ID2D1RenderTarget = dc.cast()?;
         let s = self.scale_dpi;
         let icon_px = (ICON * s * HOVER_SCALE).ceil() as i32;
-        let size = unsafe { rt.GetSize() };
+        let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: sw as f32, height: sh as f32 };
         let bitmaps: Vec<Option<ID2D1Bitmap>> = (0..self.items.len())
             .map(|i| {
                 if self.items[i].kind == Kind::App {
                     let src = self.items[i].icon_source.clone();
-                    self.bitmap(&hrt, &src, icon_px)
+                    self.bitmap(&rt, &src, icon_px)
                 } else {
                     None
                 }
             })
             .collect();
         unsafe {
-            rt.BeginDraw();
-            // Fondo transparente: debajo se ve el desenfoque acrílico de DWM.
+            // Fondo transparente: debajo está el desenfoque de composición.
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None)?;
-            // Reflejo superior y borde fino, el toque "liquid glass".
-            let r = D2D_RECT_F { left: 0.5, top: 0.5, right: size.width - 0.5, bottom: size.height - 0.5 };
-            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: 8.0 * s, radiusY: 8.0 * s };
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.035));
-            rt.FillRoundedRectangle(&rr, &brush);
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
-            rt.DrawRoundedRectangle(&rr, &brush, 1.0, None);
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.30));
-            rt.DrawLine(Vector2 { X: 10.0 * s, Y: 1.0 }, Vector2 { X: size.width - 10.0 * s, Y: 1.0 }, &brush, 1.0, None);
+            gfx::liquid_glass(&rt, size.width, size.height, self.radius_px() as f32, s);
 
             // Separador apps | widgets.
             let apps_n = self.app_count();
@@ -713,13 +706,8 @@ impl Dock {
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, it.scale),
                 }
             }
-            if let Err(e) = rt.EndDraw(None, None) {
-                if e.code() == windows::Win32::Foundation::D2DERR_RECREATE_TARGET {
-                    self.rt = None;
-                    self.bitmaps.clear();
-                }
-            }
         }
+        self.glass.end()?;
         Ok(())
     }
 
