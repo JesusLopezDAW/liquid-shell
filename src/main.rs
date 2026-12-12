@@ -230,6 +230,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     dock::TIMER_ISLAND_ALERT => {
                         with_dock(|d| d.island_alert_done());
                     }
+                    dock::TIMER_PANEL_ANIM => {
+                        with_dock(|d| d.panel_anim_tick());
+                    }
                     dock::TIMER_MEDIA => {
                         with_dock(|d| d.media_tick());
                     }

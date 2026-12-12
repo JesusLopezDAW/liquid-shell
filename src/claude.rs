@@ -46,6 +46,19 @@ pub struct Usage {
     /// Reparto del uso semanal por producto, en % del límite.
     pub breakdown: Vec<(String, u32)>,
     pub credits: Option<String>,
+    /// Detalle de los últimos 7 días; el último es hoy.
+    pub day_detail: Vec<Day>,
+}
+
+/// Lo gastado en un día concreto.
+#[derive(Clone, Debug, Default)]
+pub struct Day {
+    /// Fecha `AAAA-MM-DD`.
+    pub date: String,
+    pub tokens: u64,
+    pub msgs: u64,
+    pub models: Vec<(String, u64)>,
+    pub projects: Vec<(String, u64)>,
 }
 
 pub type Shared = Arc<Mutex<Option<Usage>>>;
@@ -93,6 +106,29 @@ fn fetch() -> Result<Usage, String> {
             .unwrap_or_default(),
         scoped: pairs(&v, "scoped"),
         breakdown: pairs(&v, "breakdown"),
+        day_detail: v
+            .get("days")
+            .and_then(|d| d.as_array())
+            .map(|a| {
+                a.iter()
+                    .map(|x| {
+                        let list = |k: &str| -> Vec<(String, u64)> {
+                            x.get(k)
+                                .and_then(|l| l.as_array())
+                                .map(|l| l.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_u64()?))).collect())
+                                .unwrap_or_default()
+                        };
+                        Day {
+                            date: x.get("d").and_then(|d| d.as_str()).unwrap_or("").to_string(),
+                            tokens: x.get("t").and_then(|t| t.as_u64()).unwrap_or(0),
+                            msgs: x.get("msgs").and_then(|t| t.as_u64()).unwrap_or(0),
+                            models: list("models"),
+                            projects: list("projects"),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         credits: v.get("limits").and_then(|l| l.get("creditsTxt")).and_then(|x| x.as_str()).map(String::from),
     })
 }

@@ -55,6 +55,7 @@ pub const TIMER_EDGE: usize = 2;
 pub const TIMER_SYS: usize = 3;
 pub const TIMER_TIP: usize = 4;
 pub const TIMER_MEDIA: usize = 5;
+pub const TIMER_PANEL_ANIM: usize = 10;
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
 // Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
@@ -105,6 +106,7 @@ enum Hit {
     Notifications,
     Device(usize),
     Session(usize),
+    Day(usize),
     ProdDetail,
     ProdOpenClaude,
 }
@@ -213,6 +215,11 @@ pub struct Dock {
     volume: Option<(f32, bool)>,
     vol_drag: bool,
     devices: Vec<crate::audio::Device>,
+    // Panel de Claude: animación al abrir y día elegido en la gráfica
+    panel_anim: f32,
+    detail_anim: f32,
+    sel_day: usize,
+    anim_last: Instant,
     pub island: island::Island,
     activity_shared: crate::activity::Shared,
     activity: crate::activity::Activity,
@@ -290,6 +297,10 @@ impl Dock {
             volume: None,
             vol_drag: false,
             devices: Vec::new(),
+            panel_anim: 1.0,
+            detail_anim: 1.0,
+            sel_day: 6,
+            anim_last: Instant::now(),
             island: island_init,
             activity_shared,
             activity: Default::default(),
@@ -1285,21 +1296,33 @@ impl Dock {
 // ---------------------------------------------------------------------------------------------
 
 const PANEL_W: f32 = 312.0;
+const DETAIL_W: f32 = 268.0;
+
+/// Curva de salida suave para las animaciones del panel.
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
 const PANEL_PAD: f32 = 18.0;
 const PANEL_RADIUS: f32 = 20.0;
 
 impl Dock {
     fn panel_height(&self) -> f32 {
-        let models = self.claude.as_ref().map(|u| u.models.len()).unwrap_or(0).max(1) as f32;
-        // cabecera + 2 límites + cifras + gráfica + modelos + pie
+        // Izquierda: cabecera + 2 límites + semana + cifras + gráfica + pie
         let u = self.claude.as_ref();
         let week_rows = u.map(|u| u.scoped.len() + u.breakdown.len()).unwrap_or(0) as f32;
-        PANEL_PAD + 30.0 + 2.0 * 80.0 + 6.0 + 20.0 + week_rows * 20.0 + 14.0 + 54.0 + 16.0 + 86.0 + 14.0 + 20.0 + models * 20.0 + 14.0 + 18.0 + 16.0 + PANEL_PAD
+        let left = PANEL_PAD + 30.0 + 2.0 * 80.0 + 6.0 + 20.0 + week_rows * 20.0 + 14.0 + 54.0 + 16.0 + 86.0 + 14.0 + 18.0 + 16.0 + PANEL_PAD;
+        // Derecha: el día con más filas, para que el panel no cambie de alto al cambiar de día.
+        let rows = |l: usize| l.max(1) as f32 * 32.0 + 20.0 + 10.0;
+        let right = u
+            .map(|u| u.day_detail.iter().map(|d| rows(d.projects.len()) + rows(d.models.len())).fold(0.0f32, f32::max))
+            .unwrap_or(0.0);
+        left.max(PANEL_PAD + 32.0 + 66.0 + right + PANEL_PAD)
     }
 
     fn panel_size(&mut self, kind: PanelKind) -> (f32, f32) {
         match kind {
-            PanelKind::Claude => (PANEL_W, self.panel_height()),
+            PanelKind::Claude => (PANEL_W + DETAIL_W, self.panel_height()),
             PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
             PanelKind::Tray => {
@@ -1341,10 +1364,41 @@ impl Dock {
         let x = (cx - w / 2).clamp(mon.left + 8, mon.right - w - 8);
         let y = wr.top + (HEAD * s) as i32 - h - (10.0 * s) as i32;
         self.panel.show(x, y, w, h, PANEL_RADIUS * s);
+        if kind == PanelKind::Claude {
+            self.sel_day = 6;
+            self.panel_anim = 0.0;
+            self.detail_anim = 0.0;
+            self.panel_anim_start();
+        }
         self.draw_panel();
         if kind == PanelKind::Media {
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_MEDIA, 1000, None);
+            }
+        }
+    }
+
+    fn panel_anim_start(&mut self) {
+        self.anim_last = Instant::now();
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_PANEL_ANIM, 8, None);
+        }
+    }
+
+    /// Un paso de la animación de las barras del panel (~0,6 s).
+    pub fn panel_anim_tick(&mut self) {
+        let dt = self.anim_last.elapsed().as_secs_f32().min(0.05);
+        self.anim_last = Instant::now();
+        self.panel_anim = (self.panel_anim + dt / 0.6).min(1.0);
+        self.detail_anim = (self.detail_anim + dt / 0.45).min(1.0);
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Claude) {
+            self.draw_panel();
+        }
+        if (self.panel_anim >= 1.0 && self.detail_anim >= 1.0) || !self.panel.visible() {
+            self.panel_anim = 1.0;
+            self.detail_anim = 1.0;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_PANEL_ANIM);
             }
         }
     }
@@ -1391,8 +1445,12 @@ impl Dock {
         let fg = color(0.97, 0.97, 0.98, 1.0);
         let muted = color(0.97, 0.97, 0.98, 0.55);
         let faint = color(1.0, 1.0, 1.0, 0.10);
-        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        // Columna izquierda: límites, cifras y gráfica. Derecha: detalle del día elegido.
+        let (l, r) = (PANEL_PAD * s, (PANEL_W - PANEL_PAD) * s);
+        let (dl, dr) = ((PANEL_W + 6.0) * s, pw as f32 - PANEL_PAD * s);
         let row = |y: f32, h: f32| D2D_RECT_F { left: l, top: y * s, right: r, bottom: (y + h) * s };
+        let grow = ease_out(self.panel_anim);
+        let grow_d = ease_out(self.detail_anim);
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
@@ -1408,19 +1466,20 @@ impl Dock {
             self.label(&rt, &brush, &head_right, row(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             y += 30.0;
 
-            // Límites
+            // Límites (las barras crecen al abrir)
             for (name, lim) in [("Sesión · 5 h", &usage.session), ("Semana", &usage.week)] {
                 self.label(&rt, &brush, name, row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                 match lim {
                     Some(v) => {
                         let c = level_color(v.pct as f32);
                         self.label(&rt, &brush, &format!("reinicia {}", v.resets), row(y, 16.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
-                        self.label(&rt, &brush, &format!("{} %", v.pct), row(y + 16.0, 28.0), 22.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, c);
+                        let shown = (v.pct as f32 * grow).round() as u32;
+                        self.label(&rt, &brush, &format!("{shown} %"), row(y + 16.0, 28.0), 22.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, c);
                         self.label(&rt, &brush, &format!("queda {} %", 100u32.saturating_sub(v.pct)), row(y + 22.0, 20.0), 12.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
                         let track = D2D_RECT_F { left: l, top: (y + 48.0) * s, right: r, bottom: (y + 54.0) * s };
                         brush.SetColor(&faint);
                         rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
-                        let w = (r - l) * (v.pct.min(100) as f32 / 100.0);
+                        let w = (r - l) * (v.pct.min(100) as f32 / 100.0) * grow;
                         brush.SetColor(&c);
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: l + w.max(6.0 * s), ..track }, radiusX: 3.0 * s, radiusY: 3.0 * s },
@@ -1472,8 +1531,9 @@ impl Dock {
             }
             y += 54.0 + 16.0;
 
-            // Gráfica de 7 días
+            // Gráfica de 7 días: cada barra se puede pulsar.
             self.label(&rt, &brush, "Últimos 7 días", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            self.label(&rt, &brush, "pulsa un día", row(y, 16.0), 10.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             let chart_top = y + 22.0;
             let chart_h = 46.0;
             let days = if usage.days.len() == 7 { usage.days.clone() } else { vec![0; 7] };
@@ -1483,33 +1543,88 @@ impl Dock {
             for (i, t) in days.iter().enumerate() {
                 let x0 = l + slot * i as f32 + 5.0 * s;
                 let x1 = l + slot * (i as f32 + 1.0) - 5.0 * s;
-                let bh = ((*t as f32 / max) * chart_h).max(3.0);
+                // Las barras crecen escalonadas, de izquierda a derecha.
+                let k = ease_out(((self.panel_anim * 1.4) - i as f32 * 0.06).clamp(0.0, 1.0));
+                let bh = ((*t as f32 / max) * chart_h * k).max(3.0);
                 let bar = D2D_RECT_F { left: x0, top: (chart_top + chart_h - bh) * s, right: x1, bottom: (chart_top + chart_h) * s };
-                brush.SetColor(&if i == 6 { hex(0xE8825A, 1.0) } else { color(1.0, 1.0, 1.0, 0.22) });
+                let hit = D2D_RECT_F { left: x0 - 4.0 * s, top: chart_top * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
+                self.hits.push((hit, Hit::Day(i)));
+                let selected = self.sel_day == i;
+                let hover = self.panel_hover == Some(Hit::Day(i));
+                brush.SetColor(&if selected {
+                    hex(0xE8825A, 1.0)
+                } else if hover {
+                    color(1.0, 1.0, 1.0, 0.40)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.22)
+                });
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush);
                 let dow = (self.clock.dow as usize + 7 - (6 - i)) % 7;
                 let lr = D2D_RECT_F { left: x0 - 4.0 * s, top: (chart_top + chart_h + 3.0) * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
-                self.label(&rt, &brush, letters[dow], lr, 10.0, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+                self.label(&rt, &brush, letters[dow], lr, 10.0, if selected { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, if selected { fg } else { muted });
             }
             y += 86.0 + 14.0;
-
-            // Modelos
-            self.label(&rt, &brush, "Modelos hoy", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-            y += 20.0;
-            if usage.models.is_empty() {
-                self.label(&rt, &brush, "Sin actividad hoy", row(y, 18.0), 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-                y += 20.0;
-            }
-            for (name, tok) in &usage.models {
-                self.label(&rt, &brush, name, row(y, 18.0), 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-                self.label(&rt, &brush, &claude::fmt_tokens(*tok), row(y, 18.0), 12.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
-                y += 20.0;
-            }
-            y += 14.0;
             let credits = usage.credits.clone().unwrap_or_else(|| "Créditos extra: sin datos".into());
             self.label(&rt, &brush, &credits, row(y, 16.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             y += 18.0;
             self.label(&rt, &brush, "Se actualiza cada minuto · consultar no gasta uso", row(y, 16.0), 10.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+
+            // --- Columna derecha: detalle del día elegido ---
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.08));
+            rt.FillRectangle(&D2D_RECT_F { left: (PANEL_W - 3.0) * s, top: PANEL_PAD * s, right: (PANEL_W - 2.0) * s, bottom: ph as f32 - PANEL_PAD * s }, &brush);
+            let drow = |y: f32, h: f32| D2D_RECT_F { left: dl, top: y * s, right: dr, bottom: (y + h) * s };
+            let mut y = PANEL_PAD;
+            let day = usage.day_detail.get(self.sel_day).cloned().unwrap_or_default();
+            let dow = (self.clock.dow as usize + 7 - (6 - self.sel_day.min(6))) % 7;
+            let names = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+            let months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+            let date_txt = {
+                let p: Vec<&str> = day.date.split('-').collect();
+                let m = p.get(1).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12);
+                let d = p.get(2).and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
+                format!("{} {d} {}", names[dow], months[m - 1])
+            };
+            let title = if self.sel_day == 6 { "Hoy".to_string() } else if self.sel_day == 5 { "Ayer".to_string() } else { "Detalle del día".to_string() };
+            self.label(&rt, &brush, &title, drow(y, 22.0), 16.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            self.label(&rt, &brush, &date_txt, drow(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            y += 32.0;
+            // Cifras del día
+            let half = (dr - dl - 8.0 * s) / 2.0;
+            for (n, (val, name)) in [(claude::fmt_tokens(day.tokens), "tokens"), (day.msgs.to_string(), "respuestas")].iter().enumerate() {
+                let x0 = dl + n as f32 * (half + 8.0 * s);
+                let cell = D2D_RECT_F { left: x0, top: y * s, right: x0 + half, bottom: (y + 50.0) * s };
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                self.label(&rt, &brush, val, D2D_RECT_F { top: (y + 5.0) * s, bottom: (y + 30.0) * s, ..cell }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
+                self.label(&rt, &brush, name, D2D_RECT_F { top: (y + 28.0) * s, bottom: (y + 45.0) * s, ..cell }, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+            }
+            y += 50.0 + 16.0;
+            let palette = [0xE8825A, 0x7AA2F7, 0x5FD68A, 0xC792EA, 0xFFB347];
+            for (head, list) in [("En qué proyectos", &day.projects), ("Con qué modelos", &day.models)] {
+                self.label(&rt, &brush, head, drow(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                y += 20.0;
+                if list.is_empty() {
+                    self.label(&rt, &brush, "Sin actividad", drow(y, 18.0), 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    y += 26.0;
+                }
+                let top = list.iter().map(|x| x.1).max().unwrap_or(1).max(1) as f32;
+                for (n, (name, tok)) in list.iter().enumerate() {
+                    let pct = if day.tokens > 0 { (*tok as f32 / day.tokens as f32 * 100.0).round() as u32 } else { 0 };
+                    if let Some(f) = self.text.line(12.5 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&fg);
+                        self.text.draw(&rt, &f, name, D2D_RECT_F { right: dr - 86.0 * s, ..drow(y, 18.0) }, &brush);
+                    }
+                    self.label(&rt, &brush, &format!("{}  ·  {pct} %", claude::fmt_tokens(*tok)), drow(y, 18.0), 11.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+                    let track = D2D_RECT_F { left: dl, top: (y + 21.0) * s, right: dr, bottom: (y + 25.0) * s };
+                    brush.SetColor(&faint);
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
+                    let w = (dr - dl) * (*tok as f32 / top) * grow_d;
+                    brush.SetColor(&hex(palette[n % palette.len()], 1.0));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: dl + w.max(4.0 * s), ..track }, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
+                    y += 32.0;
+                }
+                y += 10.0;
+            }
         }
         let _ = self.panel.glass.end();
     }
@@ -1982,6 +2097,14 @@ impl Dock {
                 self.draw_panel();
             }
             Hit::VolBar => {}
+            Hit::Day(i) => {
+                if i != self.sel_day {
+                    self.sel_day = i;
+                    self.detail_anim = 0.0;
+                    self.panel_anim_start();
+                }
+                self.draw_panel();
+            }
             Hit::Session(_) | Hit::ProdOpenClaude => {
                 self.panel.hide();
                 self.focus_claude_app();
