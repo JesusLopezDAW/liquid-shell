@@ -338,7 +338,9 @@ impl Dock {
         match isl.mode {
             Mode::Hidden => (0.0, 0.0),
             // Con una ventana maximizada: la misma píldora, algo más baja y estrecha.
-            Mode::Mini => (self.compact_w() - 24.0, 26.0),
+            // Con una ventana maximizada se esconde hacia arriba para no tapar pestañas ni títulos;
+            // se despliega al llevar el ratón al borde de arriba (ver `island_poll`).
+            Mode::Mini => (self.compact_w(), 0.0),
             Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
                 Some(AlertKind::Copied(_)) => (300.0, 38.0),
@@ -633,7 +635,7 @@ impl Dock {
         }
         let mon = self.monitor_rect();
         let cx = (mon.left + mon.right) / 2;
-        if cursor.y <= mon.top + 3 && (cursor.x - cx).abs() < (70.0 * self.scale_dpi) as i32 {
+        if cursor.y <= mon.top + 3 && (cursor.x - cx).abs() < (140.0 * self.scale_dpi) as i32 {
             self.island.hovering = true;
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_ISLAND_HOVER, 140, None);
