@@ -20,6 +20,7 @@ mod icons;
 mod media;
 mod menu;
 mod panel;
+mod preview;
 mod sysinfo;
 mod taskbar;
 mod tooltip;

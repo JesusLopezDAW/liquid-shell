@@ -261,7 +261,10 @@ pub struct Dock {
     cuenta: crate::cuenta::Cuenta,
     logout_confirm: bool,
     /// Posición animada de cada interruptor (0 = apagado, 1 = encendido).
-    sw: HashMap<ajustes::Opt, f32>,
+    /// Interruptores: posición del pomo y "lente" al pulsar (muelles).
+    sw: HashMap<ajustes::Opt, (gfx::Muelle, gfx::Muelle)>,
+    /// Selectores: posición de la burbuja (en número de opción).
+    segs: HashMap<ajustes::Seg, gfx::Muelle>,
     /// Última situación de la ventana de delante para la isla: (pantalla completa, maximizada).
     island_ctx: (bool, bool),
 }
@@ -288,6 +291,7 @@ impl Dock {
         let tip = Tooltip::new(hwnd, &comp)?;
         let panel = Panel::new(&comp, hwnd)?;
         menu::init(&comp, hwnd)?;
+        crate::preview::init(&comp)?;
         let stroke = gfx::round_stroke(&d2d);
         let mut cpu = Cpu::default();
         cpu.sample();
@@ -363,6 +367,7 @@ impl Dock {
             cuenta: Default::default(),
             logout_confirm: false,
             sw: HashMap::new(),
+            segs: HashMap::new(),
             island_ctx: (false, false),
         };
         dock.refresh_windows();
@@ -734,6 +739,10 @@ impl Dock {
         if h != self.hover {
             self.hover = h;
             self.tip.hide();
+            // Al pasar a otro icono se cierra la vista previa; al salir hacia ella, no (se vigila sola).
+            if h.is_some() {
+                crate::preview::hide();
+            }
             unsafe {
                 if h.is_some() {
                     SetTimer(Some(self.hwnd), TIMER_TIP, 350, None);
@@ -764,6 +773,7 @@ impl Dock {
 
     pub fn mouse_down(&mut self, x: i32) {
         self.tip.hide();
+        crate::preview::hide();
         self.pressed = if self.inside { self.hit_test(x) } else { None };
         if let Some(i) = self.pressed.filter(|&i| self.items[i].kind == Kind::App) {
             let lx = x as f32 / self.scale_dpi;
@@ -950,6 +960,15 @@ impl Dock {
         let cx = wr.left + (fr.centers[i] * s).round() as i32;
         let icon_top = HEAD + PAD_Y - (fr.scales[i] - 1.0) * ICON;
         let bottom = wr.top + ((icon_top - 8.0) * s).round() as i32;
+        // Varias ventanas: vista previa de cada una en vez del nombre.
+        if self.items[i].kind == Kind::App && self.items[i].windows.len() >= 2 {
+            let half = (ICON * fr.scales[i] * s / 2.0).round() as i32;
+            let anchor = RECT { left: cx - half, top: wr.top + (icon_top * s).round() as i32, right: cx + half, bottom: wr.bottom };
+            let mon = self.monitor_rect();
+            let wins = self.items[i].windows.clone();
+            crate::preview::show(&wins, cx, bottom, anchor, s, mon.left, mon.right);
+            return;
+        }
         if self.items[i].kind == Kind::Claude {
             // Barras de color en vez de texto: más visual.
             if let Some(u) = &self.claude {

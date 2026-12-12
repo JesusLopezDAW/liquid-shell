@@ -1,0 +1,395 @@
+//! Vista previa de las ventanas de una app (al pasar el ratón por un icono del dock con varias
+//! ventanas): una tarjeta de cristal por ventana con su miniatura en vivo y su título.
+//!
+//! Las miniaturas son de DWM (`DwmRegisterThumbnail`): las compone Windows sin copiar píxeles,
+//! así que no cuestan casi nada y se sueltan al esconder la vista previa. Mientras se ve, un
+//! temporizador barato (150 ms) comprueba si el ratón sigue encima del icono o de la vista previa.
+
+use std::cell::RefCell;
+
+use windows::UI::Color;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
+use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING};
+use windows::Win32::Graphics::Dwm::{
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Interface, PCWSTR, w};
+use windows_numerics::Vector2;
+
+use crate::gfx::{self, Text, color, ink};
+use crate::glasswin::{Comp, GlassWindow};
+
+const CLASS: PCWSTR = w!("LiquidShellPreview");
+const TIMER_WATCH: usize = 1;
+
+// Medidas lógicas (rejilla de 4).
+const PAD: f32 = 8.0;
+const CARD_W: f32 = 216.0;
+const THUMB_H: f32 = 124.0;
+const CARD_PAD: f32 = 8.0;
+const TITLE_H: f32 = 28.0;
+const CARD_H: f32 = CARD_PAD + THUMB_H + TITLE_H;
+const GAP: f32 = 4.0;
+const RADIUS: f32 = 18.0;
+
+struct Card {
+    hwnd: HWND,
+    title: String,
+    thumb: isize,
+    minimized: bool,
+}
+
+struct State {
+    hwnd: HWND,
+    glass: GlassWindow,
+    text: Text,
+    cards: Vec<Card>,
+    hover: Option<usize>,
+    hover_close: bool,
+    scale: f32,
+    /// Zona del icono del dock (pantalla): mientras el ratón esté aquí o encima, no se esconde.
+    anchor: RECT,
+    tracking: bool,
+    outside: u8,
+}
+
+thread_local! {
+    static PREVIEW: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn card_rect(i: usize, s: f32) -> D2D_RECT_F {
+    let left = (PAD + i as f32 * (CARD_W + GAP)) * s;
+    D2D_RECT_F { left, top: PAD * s, right: left + CARD_W * s, bottom: (PAD + CARD_H) * s }
+}
+
+fn thumb_box(i: usize, s: f32) -> D2D_RECT_F {
+    let c = card_rect(i, s);
+    D2D_RECT_F { left: c.left + CARD_PAD * s, top: c.top + CARD_PAD * s, right: c.right - CARD_PAD * s, bottom: c.top + (CARD_PAD + THUMB_H) * s }
+}
+
+/// Encaja la miniatura en su hueco conservando la proporción de la ventana.
+fn fit(src: SIZE, b: D2D_RECT_F) -> RECT {
+    let (bw, bh) = (b.right - b.left, b.bottom - b.top);
+    let (sw, sh) = (src.cx.max(1) as f32, src.cy.max(1) as f32);
+    let k = (bw / sw).min(bh / sh);
+    let (w, h) = (sw * k, sh * k);
+    let l = b.left + (bw - w) / 2.0;
+    let t = b.top + (bh - h) / 2.0;
+    RECT { left: l.round() as i32, top: t.round() as i32, right: (l + w).round() as i32, bottom: (t + h).round() as i32 }
+}
+
+fn release(st: &mut State) {
+    for c in st.cards.drain(..) {
+        if c.thumb != 0 {
+            unsafe {
+                let _ = DwmUnregisterThumbnail(c.thumb);
+            }
+        }
+    }
+}
+
+fn place_thumbs(st: &State) {
+    for (i, c) in st.cards.iter().enumerate() {
+        if c.thumb == 0 {
+            continue;
+        }
+        unsafe {
+            let Ok(src) = DwmQueryThumbnailSourceSize(c.thumb) else { continue };
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: fit(src, thumb_box(i, st.scale)),
+                opacity: 255,
+                fVisible: true.into(),
+                fSourceClientAreaOnly: false.into(),
+                ..Default::default()
+            };
+            let _ = DwmUpdateThumbnailProperties(c.thumb, &props);
+        }
+    }
+}
+
+fn hit(st: &State, x: i32, y: i32) -> Option<usize> {
+    let (fx, fy) = (x as f32, y as f32);
+    (0..st.cards.len()).find(|&i| {
+        let r = card_rect(i, st.scale);
+        fx >= r.left && fx <= r.right && fy >= r.top && fy <= r.bottom
+    })
+}
+
+fn draw(st: &mut State) {
+    let (pw, ph) = st.glass.size();
+    let Ok(dc) = st.glass.begin() else { return };
+    let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+    let s = st.scale;
+    unsafe {
+        rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+        gfx::liquid_glass(&rt, pw as f32, ph as f32, RADIUS * s, s);
+        let Ok(brush) = rt.CreateSolidColorBrush(&ink(1.0), None) else { return };
+        for (i, c) in st.cards.iter().enumerate() {
+            let cr = card_rect(i, s);
+            if st.hover == Some(i) {
+                brush.SetColor(&ink(0.12));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: 12.0 * s, radiusY: 12.0 * s }, &brush);
+            }
+            let tb = thumb_box(i, s);
+            if c.minimized || c.thumb == 0 {
+                // Sin miniatura (minimizada): un hueco con su rótulo.
+                brush.SetColor(&ink(0.06));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tb, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
+                brush.SetColor(&ink(0.55));
+                if let Some(f) = st.text.format(11.5 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
+                    st.text.draw(&rt, &f, "Minimizada", tb, &brush);
+                }
+            }
+            brush.SetColor(&ink(if st.hover == Some(i) { 1.0 } else { 0.85 }));
+            let tr = D2D_RECT_F { left: cr.left + 10.0 * s, top: tb.bottom + 4.0 * s, right: cr.right - 34.0 * s, bottom: cr.bottom - 2.0 * s };
+            if let Some(f) = st.text.line(12.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                st.text.draw(&rt, &f, &c.title, tr, &brush);
+            }
+        }
+        // Botón de cerrar (×) de la tarjeta bajo el ratón, en la franja del título: las miniaturas
+        // de DWM se pintan encima del contenido de la ventana y lo taparían.
+        if let Some(i) = st.hover {
+            let r = title_close(i, s);
+            let c = Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
+            brush.SetColor(&if st.hover_close { gfx::hex(0xFF5F57, 1.0) } else { ink(0.16) });
+            rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
+            brush.SetColor(&if st.hover_close { color(1.0, 1.0, 1.0, 1.0) } else { ink(0.85) });
+            if let Some(f) = st.text.icons(8.0 * s) {
+                st.text.draw(&rt, &f, "\u{E711}", r, &brush);
+            }
+        }
+    }
+    let _ = st.glass.end();
+}
+
+/// Botón de cerrar en la franja del título (a la derecha).
+fn title_close(i: usize, s: f32) -> D2D_RECT_F {
+    let cr = card_rect(i, s);
+    let tb = thumb_box(i, s);
+    let cy = (tb.bottom + cr.bottom) / 2.0 + 1.0 * s;
+    let r = 9.0 * s;
+    let cx = cr.right - 8.0 * s - r;
+    D2D_RECT_F { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let x = (lp.0 & 0xFFFF) as i16 as i32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+    let handled = PREVIEW.with(|p| {
+        let Ok(mut g) = p.try_borrow_mut() else { return None };
+        let st = g.as_mut()?;
+        match msg {
+            WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_MOUSEMOVE => {
+                if !st.tracking {
+                    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    st.tracking = true;
+                }
+                let h = hit(st, x, y);
+                let on_close = h.is_some_and(|i| {
+                    let r = title_close(i, st.scale);
+                    (x as f32) >= r.left && (x as f32) <= r.right && (y as f32) >= r.top && (y as f32) <= r.bottom
+                });
+                if h != st.hover || on_close != st.hover_close {
+                    st.hover = h;
+                    st.hover_close = on_close;
+                    redraw(st);
+                }
+                Some(LRESULT(0))
+            }
+            0x02A3 /* WM_MOUSELEAVE */ => {
+                st.tracking = false;
+                st.hover = None;
+                redraw(st);
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let h = hit(st, x, y);
+                if let Some(i) = h {
+                    let target = st.cards[i].hwnd;
+                    let r = title_close(i, st.scale);
+                    let on_close = (x as f32) >= r.left && (x as f32) <= r.right && (y as f32) >= r.top && (y as f32) <= r.bottom;
+                    if on_close || msg == WM_MBUTTONUP {
+                        // Cerrar esa ventana: su tarjeta desaparece y el resto se recoloca.
+                        crate::apps::close(target);
+                        let c = st.cards.remove(i);
+                        if c.thumb != 0 {
+                            unsafe {
+                                let _ = DwmUnregisterThumbnail(c.thumb);
+                            }
+                        }
+                        st.hover = None;
+                        if st.cards.is_empty() {
+                            hide_st(st);
+                        } else {
+                            relayout(st);
+                        }
+                    } else {
+                        hide_st(st);
+                        crate::apps::focus(target);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wp.0 == TIMER_WATCH => {
+                let mut c = POINT::default();
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut c);
+                    let _ = GetWindowRect(hwnd, &mut wr);
+                }
+                let inr = |r: &RECT, m: i32| c.x >= r.left - m && c.x <= r.right + m && c.y >= r.top - m && c.y <= r.bottom + m;
+                // El hueco entre el icono y la vista previa también cuenta.
+                let bridge = RECT { left: st.anchor.left.min(wr.left), top: wr.bottom, right: st.anchor.right.max(wr.right), bottom: st.anchor.top };
+                if inr(&wr, 6) || inr(&st.anchor, 6) || inr(&bridge, 0) {
+                    st.outside = 0;
+                } else {
+                    st.outside += 1;
+                    if st.outside >= 2 {
+                        hide_st(st);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
+    });
+    if let Some(r) = handled {
+        return r;
+    }
+    unsafe {
+        if msg == WM_PAINT {
+            let mut ps = PAINTSTRUCT::default();
+            BeginPaint(hwnd, &mut ps);
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+fn redraw(st: &mut State) {
+    draw(st);
+}
+
+fn size_of_cards(n: usize) -> (f32, f32) {
+    let n = n.max(1) as f32;
+    (PAD * 2.0 + n * CARD_W + (n - 1.0) * GAP, PAD * 2.0 + CARD_H)
+}
+
+fn relayout(st: &mut State) {
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(st.hwnd, &mut wr);
+    }
+    let (lw, lh) = size_of_cards(st.cards.len());
+    let (w, h) = ((lw * st.scale).round() as i32, (lh * st.scale).round() as i32);
+    let cx = (wr.left + wr.right) / 2;
+    let _ = st.glass.resize(w, h, RADIUS * st.scale);
+    unsafe {
+        let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), cx - w / 2, wr.bottom - h, w, h, SWP_NOACTIVATE);
+    }
+    draw(st);
+    place_thumbs(st);
+}
+
+fn hide_st(st: &mut State) {
+    unsafe {
+        let _ = KillTimer(Some(st.hwnd), TIMER_WATCH);
+        let _ = ShowWindow(st.hwnd, SW_HIDE);
+    }
+    release(st);
+    st.hover = None;
+}
+
+pub fn init(comp: &Comp) -> windows::core::Result<()> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(proc_),
+            hInstance: hinst.into(),
+            lpszClassName: CLASS,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            CLASS,
+            w!("liquid-shell"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        let glass = GlassWindow::new(comp, hwnd, Color { A: 190, R: 20, G: 20, B: 24 })?;
+        let st = State { hwnd, glass, text: Text::new()?, cards: Vec::new(), hover: None, hover_close: false, scale: 1.0, anchor: RECT::default(), tracking: false, outside: 0 };
+        PREVIEW.with(|p| *p.borrow_mut() = Some(st));
+        Ok(())
+    }
+}
+
+/// Muestra las ventanas `wins` con el borde inferior centrado en (`cx`, `bottom`). `anchor` es
+/// la zona del icono (pantalla).
+pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_left: i32, mon_right: i32) {
+    PREVIEW.with(|p| {
+        let Ok(mut g) = p.try_borrow_mut() else { return };
+        let Some(st) = g.as_mut() else { return };
+        release(st);
+        st.scale = scale;
+        st.anchor = anchor;
+        st.hover = None;
+        st.outside = 0;
+        st.glass.apply_theme();
+        // Las que caben en el ancho del monitor.
+        let max = (((mon_right - mon_left) as f32 / scale - PAD * 2.0 - 16.0) / (CARD_W + GAP)).floor().max(1.0) as usize;
+        for &h in wins.iter().take(max) {
+            let minimized = unsafe { IsIconic(h).as_bool() };
+            let thumb = if minimized { 0 } else { unsafe { DwmRegisterThumbnail(st.hwnd, h).unwrap_or(0) } };
+            let mut title = crate::apps::window_title(h);
+            if title.is_empty() {
+                title = "Ventana".into();
+            }
+            st.cards.push(Card { hwnd: h, title, thumb, minimized });
+        }
+        let (lw, lh) = size_of_cards(st.cards.len());
+        let (w, h) = ((lw * scale).round() as i32, (lh * scale).round() as i32);
+        let x = (cx - w / 2).clamp(mon_left + 8, mon_right - w - 8);
+        let _ = st.glass.resize(w, h, RADIUS * scale);
+        unsafe {
+            let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, bottom - h, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetTimer(Some(st.hwnd), TIMER_WATCH, 150, None);
+        }
+        draw(st);
+        place_thumbs(st);
+    });
+}
+
+pub fn hide() {
+    PREVIEW.with(|p| {
+        if let Ok(mut g) = p.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                if unsafe { IsWindowVisible(st.hwnd).as_bool() } {
+                    hide_st(st);
+                }
+            }
+        }
+    });
+}

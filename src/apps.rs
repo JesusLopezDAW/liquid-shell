@@ -204,6 +204,12 @@ pub fn describe_window(hwnd: HWND) -> Option<AppWindow> {
     let exe = window_exe(hwnd);
     let key = match window_aumid(hwnd) {
         Some(a) => AppKey::Aumid(a),
+        // Las ventanas del Explorador no declaran AUMID, pero el acceso anclado de Windows sí
+        // (`Microsoft.Windows.Explorer`): sin esto, abrir una carpeta creaba un icono nuevo en
+        // vez de marcar el Explorador anclado.
+        None if exe.as_deref().is_some_and(|e| e.to_lowercase().ends_with("\\windows\\explorer.exe")) => {
+            AppKey::Aumid("Microsoft.Windows.Explorer".into())
+        }
         None => AppKey::Exe(exe.clone()?.to_lowercase()),
     };
     // Las apps de la Store se dibujan dentro de ApplicationFrameHost: sin AUMID no sirven.

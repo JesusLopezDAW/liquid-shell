@@ -278,3 +278,104 @@ pub fn liquid_glass(rt: &ID2D1RenderTarget, w: f32, h: f32, radius: f32, s: f32)
         }
     }
 }
+// ---------------------------------------------------------------------------------------------
+// Muelles como los de SwiftUI (WWDC23 «Animate with springs»): duración y rebote.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct Muelle {
+    pub v: f32,
+    pub o: f32,
+    pub vel: f32,
+    k: f32,
+    c: f32,
+    eps: f32,
+}
+
+impl Muelle {
+    /// Masa 1, rigidez (2π/d)², amortiguación 4π(1−rebote)/d.
+    pub fn apple(v: f32, d: f32, rebote: f32, eps: f32) -> Self {
+        let k = (std::f32::consts::TAU / d).powi(2);
+        let c = 4.0 * std::f32::consts::PI * (1.0 - rebote) / d;
+        Self { v, o: v, vel: 0.0, k, c, eps }
+    }
+
+    pub fn quieto(&self) -> bool {
+        self.vel == 0.0 && self.v == self.o
+    }
+
+    /// Avanza `dt` segundos en pasos de 1/120 s como mucho (estable con cualquier fps).
+    pub fn paso(&mut self, dt: f32) -> bool {
+        if self.quieto() {
+            return false;
+        }
+        let n = ((dt * 120.0).ceil() as usize).clamp(1, 240);
+        let h = dt / n as f32;
+        for _ in 0..n {
+            self.vel += ((self.o - self.v) * self.k - self.vel * self.c) * h;
+            self.v += self.vel * h;
+        }
+        if self.vel.abs() < self.eps * 10.0 && (self.o - self.v).abs() < self.eps {
+            self.v = self.o;
+            self.vel = 0.0;
+        }
+        true
+    }
+
+    pub fn fijar(&mut self, v: f32) {
+        self.v = v;
+        self.o = v;
+        self.vel = 0.0;
+    }
+}
+
+/// Burbuja de cristal líquido (píldora) en `r`: cuerpo translúcido, brillo arriba, canto de luz
+/// y una sombra suave debajo. `alpha` la funde (0 = invisible).
+pub fn glass_bubble(rt: &ID2D1RenderTarget, r: D2D_RECT_F, s: f32, alpha: f32) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let h = r.bottom - r.top;
+    let rad = h / 2.0;
+    let rr = |inset: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: r.left + inset, top: r.top + inset, right: r.right - inset, bottom: r.bottom - inset },
+        radiusX: (rad - inset).max(0.0),
+        radiusY: (rad - inset).max(0.0),
+    };
+    let top = Vector2 { X: r.left, Y: r.top };
+    let bottom = Vector2 { X: r.left, Y: r.bottom };
+    let light = is_light();
+    unsafe {
+        // Sombra
+        if let Ok(b) = rt.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, (if light { 0.10 } else { 0.22 }) * alpha), None) {
+            let mut sh = rr(0.0);
+            sh.rect.top += 1.5 * s;
+            sh.rect.bottom += 1.5 * s;
+            rt.FillRoundedRectangle(&sh, &b);
+        }
+        // Cuerpo: en oscuro, vidrio blanco translúcido; en claro, casi blanco.
+        let (a0, a1) = if light { (0.98, 0.86) } else { (0.30, 0.16) };
+        if let Some(b) = linear(rt, top, bottom, &[(0.0, color(1.0, 1.0, 1.0, a0 * alpha)), (1.0, color(1.0, 1.0, 1.0, a1 * alpha))]) {
+            rt.FillRoundedRectangle(&rr(0.0), &b);
+        }
+        // Brillo especular arriba
+        let mid = Vector2 { X: r.left, Y: r.top + h * 0.55 };
+        if let Some(b) = linear(rt, top, mid, &[(0.0, color(1.0, 1.0, 1.0, 0.22 * alpha)), (1.0, color(1.0, 1.0, 1.0, 0.0))]) {
+            let hl = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: r.left + 2.0 * s, top: r.top + 1.0 * s, right: r.right - 2.0 * s, bottom: r.top + h * 0.55 },
+                radiusX: (rad - 2.0 * s).max(0.0),
+                radiusY: (rad - 2.0 * s).max(0.0),
+            };
+            rt.FillRoundedRectangle(&hl, &b);
+        }
+        // Canto de luz: intenso arriba, se apaga y vuelve un poco abajo (vidrio grueso).
+        let rim = [
+            (0.0, color(1.0, 1.0, 1.0, 0.85 * alpha)),
+            (0.45, color(1.0, 1.0, 1.0, 0.18 * alpha)),
+            (1.0, color(1.0, 1.0, 1.0, 0.45 * alpha)),
+        ];
+        if let Some(b) = linear(rt, top, bottom, &rim) {
+            rt.DrawRoundedRectangle(&rr(0.5 * s), &b, 1.0 * s, None);
+        }
+    }
+}

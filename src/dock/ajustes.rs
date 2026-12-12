@@ -14,7 +14,7 @@ use windows_numerics::Vector2;
 
 use super::{CC_GAP, Dock, Hit, PANEL_PAD, PANEL_RADIUS, PanelKind};
 use crate::config::{IslaMax, Tema};
-use crate::gfx::{self, color, hex, ink, paper};
+use crate::gfx::{self, color, hex, ink};
 
 pub const TIMER_METER: usize = 11;
 
@@ -29,7 +29,7 @@ pub enum Opt {
 }
 
 /// Selectores de varias opciones.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Seg {
     IslaMax,
     Tema,
@@ -137,6 +137,7 @@ impl Dock {
         self.cuenta = crate::cuenta::leer();
         self.logout_confirm = false;
         self.sw.clear();
+        self.segs.clear();
         self.switches_step(0.0);
         self.medidor.reset();
         self.lectura = self.medidor.leer();
@@ -160,22 +161,59 @@ impl Dock {
         }
     }
 
-    /// Avanza la animación de los interruptores. Devuelve `true` si alguno se mueve.
+    /// Opción elegida de cada selector.
+    fn seg_index(&self, seg: Seg) -> usize {
+        match seg {
+            Seg::IslaMax => match self.cfg.isla_max {
+                IslaMax::Esconder => 0,
+                IslaMax::Rayita => 1,
+                IslaMax::Visible => 2,
+            },
+            Seg::Tema => match self.cfg.tema {
+                Tema::Oscuro => 0,
+                Tema::Claro => 1,
+                Tema::Auto => 2,
+            },
+            Seg::Refresco => match self.cfg.refresco {
+                5 => 1,
+                10 => 2,
+                _ => 0,
+            },
+        }
+    }
+
+    /// Avanza los muelles de interruptores y selectores. Devuelve `true` si alguno se mueve.
+    /// Muelles de Apple: la burbuja viaja con 0,5 s y algo de rebote; el pomo, 0,4 s.
     pub fn switches_step(&mut self, dt: f32) -> bool {
+        let anim = self.cfg.animaciones;
         let mut moving = false;
         for o in [Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Animaciones, Opt::Lupa] {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
-            let v = self.sw.entry(o).or_insert(target);
-            if !self.cfg.animaciones {
-                *v = target;
+            let (p, l) = self.sw.entry(o).or_insert((gfx::Muelle::apple(target, 0.4, 0.15, 0.002), gfx::Muelle::apple(0.0, 0.35, 0.15, 0.002)));
+            if p.o != target {
+                // Al cambiar, el pomo se vuelve lente (crece y se hace de cristal) mientras viaja.
+                p.o = target;
+                l.o = 1.0;
+            }
+            if !anim {
+                p.fijar(target);
+                l.fijar(0.0);
                 continue;
             }
-            *v += (target - *v) * (1.0 - (-dt * 16.0).exp());
-            if (target - *v).abs() < 0.01 {
-                *v = target;
-            } else {
-                moving = true;
+            if l.o == 1.0 && (p.o - p.v).abs() < 0.2 {
+                l.o = 0.0;
             }
+            moving |= p.paso(dt) | l.paso(dt);
+        }
+        for seg in [Seg::IslaMax, Seg::Tema, Seg::Refresco] {
+            let target = self.seg_index(seg) as f32;
+            let x = self.segs.entry(seg).or_insert(gfx::Muelle::apple(target, 0.5, 0.2, 0.002));
+            x.o = target;
+            if !anim {
+                x.fijar(target);
+                continue;
+            }
+            moving |= x.paso(dt);
         }
         moving
     }
@@ -208,7 +246,6 @@ impl Dock {
                     Opt::Lupa => self.cfg.lupa = !self.cfg.lupa,
                 }
                 self.apply_settings();
-                self.panel_anim_start();
             }
             Hit::Seg(Seg::IslaMax, n) => {
                 self.cfg.isla_max = [IslaMax::Esconder, IslaMax::Rayita, IslaMax::Visible][n.min(2)];
@@ -236,6 +273,10 @@ impl Dock {
                 }
             }
             _ => {}
+        }
+        // Interruptores y burbujas de los selectores viajan con sus muelles.
+        if matches!(h, Hit::Opt(_) | Hit::Seg(..)) {
+            self.panel_anim_start();
         }
         if self.panel.visible() {
             self.draw_panel();
@@ -443,22 +484,42 @@ impl Dock {
         let tr = right - 68.0 * s;
         self.label(rt, brush, name, D2D_RECT_F { left: tx, top: c.Y - 17.0 * s, right: tr, bottom: c.Y + 1.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, ink(1.0));
         self.small(rt, brush, sub, D2D_RECT_F { left: tx, top: c.Y, right: tr, bottom: c.Y + 16.0 * s }, ink(0.58));
-        // Interruptor (40×24), con la posición animada.
-        let v = self.sw.get(&o).copied().unwrap_or(if self.opt_value(o) { 1.0 } else { 0.0 });
-        let track = D2D_RECT_F { left: right - 54.0 * s, top: c.Y - 12.0 * s, right: right - 14.0 * s, bottom: c.Y + 12.0 * s };
+        // Interruptor de cristal líquido (52×28, pomo en píldora de 32×22): el pomo viaja con un
+        // muelle y, mientras viaja, se vuelve una lente de vidrio algo mayor que deja ver la pista.
+        let (p, l) = self.sw.get(&o).map(|(p, l)| (*p, *l)).unwrap_or_else(|| {
+            let v = if self.opt_value(o) { 1.0 } else { 0.0 };
+            (gfx::Muelle::apple(v, 0.4, 0.15, 0.002), gfx::Muelle::apple(0.0, 0.35, 0.15, 0.002))
+        });
+        let v = p.v.clamp(0.0, 1.0);
+        let lens = l.v.clamp(0.0, 1.0);
+        let track = D2D_RECT_F { left: right - 66.0 * s, top: c.Y - 14.0 * s, right: right - 14.0 * s, bottom: c.Y + 14.0 * s };
         let off = ink(0.16);
         let on = hex(0x34C759, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * v;
+        let (pad, kw, kh) = (3.0 * s, 32.0 * s, 22.0 * s);
+        let travel = (track.right - track.left) - pad * 2.0 - kw;
+        let cx = track.left + pad + v * travel + kw / 2.0;
+        // Estirado en la dirección del viaje, como una gota.
+        let stretch = 1.0 + (p.vel.abs() * travel / (900.0 * s)).min(0.35);
+        let w = kw * (1.0 + 0.6 * lens) * stretch;
+        let h = kh * (1.0 + 0.55 * lens) / stretch.sqrt();
+        let knob = D2D_RECT_F { left: cx - w / 2.0, top: c.Y - h / 2.0, right: cx + w / 2.0, bottom: c.Y + h / 2.0 };
         unsafe {
             brush.SetColor(&D2D1_COLOR_F { r: mix(off.r, on.r), g: mix(off.g, on.g), b: mix(off.b, on.b), a: mix(off.a, on.a) });
-            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 12.0 * s, radiusY: 12.0 * s }, brush);
-            let kx = track.left + 12.0 * s + v * 16.0 * s;
-            let k = D2D1_ELLIPSE { point: Vector2 { X: kx, Y: c.Y }, radiusX: 10.0 * s, radiusY: 10.0 * s };
-            brush.SetColor(&color(0.0, 0.0, 0.0, 0.16));
-            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: kx, Y: c.Y + 0.75 * s }, radiusX: 10.5 * s, radiusY: 10.5 * s }, brush);
-            brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-            rt.FillEllipse(&k, brush);
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 14.0 * s, radiusY: 14.0 * s }, brush);
+            // Pomo blanco sólido que se funde en cristal mientras es lente.
+            let solid = 1.0 - lens;
+            if solid > 0.01 {
+                let mut sh = knob;
+                sh.top += 1.0 * s;
+                sh.bottom += 1.0 * s;
+                brush.SetColor(&color(0.0, 0.0, 0.0, 0.18 * solid));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: sh, radiusX: h / 2.0, radiusY: h / 2.0 }, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, solid));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: knob, radiusX: h / 2.0, radiusY: h / 2.0 }, brush);
+            }
         }
+        gfx::glass_bubble(rt, knob, s, lens);
     }
 
     /// Selector de varias opciones; `enabled = false` lo atenúa y no responde.
@@ -466,29 +527,43 @@ impl Dock {
     fn segmented(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, seg: Seg, labels: &[&str], sel: usize, enabled: bool) {
         let s = self.scale_dpi;
         let k = if enabled { 1.0 } else { 0.4 };
+        let rad = (r.bottom - r.top) / 2.0;
         unsafe {
             brush.SetColor(&ink(0.08));
-            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 10.0 * s, radiusY: 10.0 * s }, brush);
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad }, brush);
         }
         let n = labels.len() as f32;
-        let w = (r.right - r.left - 4.0 * s) / n;
-        for (i, t) in labels.iter().enumerate() {
-            let cell = D2D_RECT_F { left: r.left + 2.0 * s + i as f32 * w, top: r.top + 2.0 * s, right: r.left + 2.0 * s + (i + 1) as f32 * w, bottom: r.bottom - 2.0 * s };
+        let pad = 3.0 * s;
+        let w = (r.right - r.left - pad * 2.0) / n;
+        let cell = |i: f32| D2D_RECT_F { left: r.left + pad + i * w, top: r.top + pad, right: r.left + pad + (i + 1.0) * w, bottom: r.bottom - pad };
+        // Hover y zonas pulsables
+        for i in 0..labels.len() {
             let h = Hit::Seg(seg, i);
+            let c = cell(i as f32);
             if enabled {
-                self.hits.push((cell, h));
-            }
-            unsafe {
-                if i == sel {
-                    brush.SetColor(&if gfx::is_light() { paper(k) } else { ink(0.22 * k) });
-                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 8.0 * s, radiusY: 8.0 * s }, brush);
-                } else if enabled && self.panel_hover == Some(h) {
-                    brush.SetColor(&ink(0.06));
-                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 8.0 * s, radiusY: 8.0 * s }, brush);
+                self.hits.push((c, h));
+                if i != sel && self.panel_hover == Some(h) {
+                    unsafe {
+                        brush.SetColor(&ink(0.06));
+                        let cr = (c.bottom - c.top) / 2.0;
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: c, radiusX: cr, radiusY: cr }, brush);
+                    }
                 }
             }
-            let c = if i == sel { ink(k) } else { ink(0.62 * k) };
-            self.label(rt, brush, t, cell, 12.0, if i == sel { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, c);
+        }
+        // Burbuja de cristal que viaja a la opción elegida y se estira mientras viaja.
+        let x = self.segs.get(&seg).copied().unwrap_or(gfx::Muelle::apple(sel as f32, 0.5, 0.2, 0.002));
+        let b = cell(x.v);
+        let stretch = 1.0 + (x.vel.abs() * w / (1600.0 * s)).min(0.45);
+        let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+        let (bw, bh) = ((b.right - b.left) * stretch, (b.bottom - b.top) / stretch.sqrt());
+        let bubble = D2D_RECT_F { left: cx - bw / 2.0, top: cy - bh / 2.0, right: cx + bw / 2.0, bottom: cy + bh / 2.0 };
+        gfx::glass_bubble(rt, bubble, s, k);
+        // Textos: el elegido resalta según lo cerca que está la burbuja.
+        for (i, t) in labels.iter().enumerate() {
+            let near = (1.0 - (x.v - i as f32).abs()).clamp(0.0, 1.0);
+            let c = if gfx::is_light() || near < 0.5 { ink((0.62 + 0.38 * near) * k) } else { ink((0.62 + 0.38 * near) * k) };
+            self.label(rt, brush, t, cell(i as f32), 12.0, if near > 0.5 { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, c);
         }
     }
 

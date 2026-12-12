@@ -52,6 +52,9 @@ const PAD: f32 = 16.0;
 /// Color de la isla (el mismo del velo del cristal).
 const ISLA: (f32, f32, f32) = (10.0 / 255.0, 10.0 / 255.0, 12.0 / 255.0);
 const CLIP_MAX: usize = 8;
+/// Rayita (ancho, alto) y su separación del borde de arriba: una píldora suelta, bien redonda.
+const RAYA: (f32, f32) = (104.0, 10.0);
+const RAYA_GAP: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -341,7 +344,7 @@ impl Dock {
             // Con una ventana maximizada se esconde hacia arriba para no tapar pestañas ni títulos;
             // se despliega al llevar el ratón al borde de arriba (ver `island_poll`).
             // Con "Rayita" en Configuración queda una línea fina que se abre al pasar el ratón.
-            Mode::Mini if self.cfg.isla_max == crate::config::IslaMax::Rayita => (120.0, 6.0),
+            Mode::Mini if self.cfg.isla_max == crate::config::IslaMax::Rayita => (RAYA.0, RAYA.1),
             Mode::Mini => (self.compact_w(), 0.0),
             Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
@@ -798,7 +801,12 @@ impl Dock {
         let top = 0.0;
         let left = ((ww as f32 - pw) / 2.0).round();
         let radius = if ph > 60.0 * s { 26.0 * s } else { ph / 2.0 };
-        let _ = self.island.glass.set_capsule(left, -radius, pw.round(), ph.round() + radius, radius);
+        // Con "Rayita", la píldora pequeña flota separada del borde (`k` = 0) y, al crecer, sube y se
+        // funde con él como un notch (`k` = 1).
+        let k = if self.cfg.isla_max == crate::config::IslaMax::Rayita { ((ph - RAYA.1 * s) / (18.0 * s)).clamp(0.0, 1.0) } else { 1.0 };
+        let k = k * k * (3.0 - 2.0 * k);
+        let float_y = RAYA_GAP * s * (1.0 - k);
+        let _ = self.island.glass.set_capsule(left, float_y - radius * k, pw.round(), ph.round() + radius * k, radius);
         let rs = Self::shoulder_r(ph, s);
 
         // Región: solo la píldora recibe el ratón; el resto deja pasar los clics.
@@ -814,7 +822,8 @@ impl Dock {
                     // Rectángulo desde el borde de arriba: una región redondeada recortaría el
                     // borde suavizado de la composición y se vería pixelado.
                     let r = rs.ceil() as i32 + 1;
-                    windows::Win32::Graphics::Gdi::CreateRectRgn(l - r, 0, l + reg.0 + r, top as i32 + reg.1 + 1)
+                    let extra = (RAYA_GAP * s).ceil() as i32 + 2;
+                    windows::Win32::Graphics::Gdi::CreateRectRgn(l - r, 0, l + reg.0 + r, top as i32 + reg.1 + extra)
                 };
                 SetWindowRgn(self.island.hwnd, Some(rgn), false);
             }
@@ -826,9 +835,15 @@ impl Dock {
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             let Ok(brush) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None) else { return };
-            if ph >= 2.0 {
+            if k < 0.99 && ph >= 2.0 {
+                // Rayita suelta: un canto de luz tenue para que se vea sobre barras de título oscuras.
+                let pill = D2D_RECT_F { left: left + 0.5, top: float_y + 0.5, right: left + pw.round() - 0.5, bottom: float_y + ph - 0.5 };
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.28 * (1.0 - k)));
+                rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pill, radiusX: radius, radiusY: radius }, &brush, 1.0, None);
+            }
+            if ph >= 2.0 && k > 0.01 {
                 // Mismo color que la isla (opaca), así no se nota la unión.
-                brush.SetColor(&color(ISLA.0, ISLA.1, ISLA.2, 1.0));
+                brush.SetColor(&color(ISLA.0, ISLA.1, ISLA.2, k));
                 self.shoulder(&rt, &brush, left, rs, true);
                 self.shoulder(&rt, &brush, left + pw.round(), rs, false);
             }
