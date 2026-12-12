@@ -323,7 +323,7 @@ impl Dock {
         let isl = &self.island;
         match isl.mode {
             Mode::Hidden => (0.0, 0.0),
-            Mode::Mini => (124.0, 10.0),
+            Mode::Mini => (150.0, 15.0),
             Mode::Compact => {
                 if isl.focus.is_some() {
                     (214.0, 32.0)
@@ -665,19 +665,16 @@ impl Dock {
             self.island.region = reg;
             unsafe {
                 // La franja de encima de la píldora también cuenta: el ratón se lanza contra el borde.
-                let (l, t) = (left as i32, 0);
+                let l = left as i32;
                 let rgn = if reg.0 < 2 || reg.1 < 2 {
                     CreateRoundRectRgn(0, 0, 0, 0, 0, 0)
                 } else {
                     // En la rayita se amplía la zona sensible para poder alcanzarla con el ratón.
                     let extra = if self.island.mode == Mode::Mini { (6.0 * s) as i32 } else { 0 };
-                    let pill = CreateRoundRectRgn(l, t - (radius * 2.0) as i32, l + reg.0 + 1, top as i32 + reg.1 + 1 + extra, (radius * 2.0) as i32, (radius * 2.0) as i32);
-                    // Los "hombros" también se dibujan: hay que dejarlos dentro de la región.
-                    let rs = ((ph * 0.45).min(10.0 * s).max(2.0)).ceil() as i32 + 1;
-                    let band = windows::Win32::Graphics::Gdi::CreateRectRgn(l - rs, 0, l + reg.0 + rs, rs);
-                    let _ = windows::Win32::Graphics::Gdi::CombineRgn(Some(pill), Some(pill), Some(band), windows::Win32::Graphics::Gdi::RGN_OR);
-                    let _ = windows::Win32::Graphics::Gdi::DeleteObject(band.into());
-                    pill
+                    // Rectángulo (con los "hombros"): una región redondeada recortaría el borde
+                    // suavizado de la composición y se vería pixelado.
+                    let rs = Self::shoulder_r(ph, s).ceil() as i32 + 1;
+                    windows::Win32::Graphics::Gdi::CreateRectRgn(l - rs, 0, l + reg.0 + rs, top as i32 + reg.1 + 1 + extra)
                 };
                 SetWindowRgn(self.island.hwnd, Some(rgn), false);
             }
@@ -691,7 +688,7 @@ impl Dock {
             let Ok(brush) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None) else { return };
             if ph >= 2.0 {
                 // "Hombros": curvas cóncavas que funden la isla con el borde de la pantalla.
-                let rs = (ph * 0.45).min(10.0 * s).max(2.0);
+                let rs = Self::shoulder_r(ph, s);
                 brush.SetColor(&color(0.031, 0.031, 0.039, 0.95));
                 self.shoulder(&rt, &brush, left, rs, true);
                 self.shoulder(&rt, &brush, left + pw.round(), rs, false);
@@ -727,6 +724,10 @@ impl Dock {
             }
         }
         let _ = self.island.glass.end();
+    }
+
+    fn shoulder_r(ph: f32, s: f32) -> f32 {
+        (ph * 0.6).min(12.0 * s).max(2.0)
     }
 
     /// Esquina cóncava pegada arriba, a la izquierda (`left_side`) o a la derecha de `x`.
