@@ -22,6 +22,7 @@ mod sysinfo;
 mod taskbar;
 mod tooltip;
 mod tray;
+mod usage;
 
 use std::cell::RefCell;
 
@@ -272,6 +273,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn main() -> windows::core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Diagnóstico: `liquid-shell --uso-json <archivo>` guarda los datos de uso de Claude y sale.
+    if let Some(i) = args.iter().position(|a| a == "--uso-json") {
+        let v = usage::Collector::new().collect();
+        if let Some(path) = args.get(i + 1) {
+            let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+        }
+        return Ok(());
+    }
     unsafe {
         // Instancia única. `liquid-shell --quit` cierra la que esté abierta.
         let _mutex = CreateMutexW(None, true, w!("Local\\LiquidShell"))?;

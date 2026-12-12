@@ -1,0 +1,769 @@
+//! Instalador de liquid-shell (by JESUS LOPEZ DEV).
+//!
+//! Un solo .exe que lleva dentro el programa ya compilado y los cursores. Instala en
+//! `%LOCALAPPDATA%\Programs\liquid-shell`, deja liquid-shell arrancando con Windows (como
+//! administrador, sin avisos), se registra en "Aplicaciones instaladas" y, si se quiere, pone los
+//! cursores estilo Mac y desactiva Seelen UI. Con `--desinstalar` lo quita todo.
+
+#![windows_subsystem = "windows"]
+
+use std::cell::RefCell;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+use windows_numerics::Vector2;
+
+const APP: &str = "liquid-shell";
+const PUBLISHER: &str = "JESUS LOPEZ DEV";
+const REPO: &str = "https://github.com/JesusLopezDAW/liquid-shell";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const WM_STEP: u32 = 0x8000 + 1;
+const WM_DONE: u32 = 0x8000 + 2;
+const NO_WINDOW: u32 = 0x0800_0000;
+
+// El programa y los cursores van dentro del instalador.
+static EXE: &[u8] = include_bytes!("../../target/release/liquid-shell.exe");
+static CURSORES: [(&str, &[u8]); 5] = [
+    ("flecha.cur", include_bytes!("../../assets/cursores/flecha.cur")),
+    ("mano.cur", include_bytes!("../../assets/cursores/mano.cur")),
+    ("texto.cur", include_bytes!("../../assets/cursores/texto.cur")),
+    ("espera.ani", include_bytes!("../../assets/cursores/espera.ani")),
+    ("segundo-plano.ani", include_bytes!("../../assets/cursores/segundo-plano.ani")),
+];
+const CURSOR_KEYS: [(&str, &str); 5] = [
+    ("Arrow", "flecha.cur"),
+    ("Hand", "mano.cur"),
+    ("IBeam", "texto.cur"),
+    ("Wait", "espera.ani"),
+    ("AppStarting", "segundo-plano.ani"),
+];
+
+const STEPS: [&str; 6] = [
+    "Cerrando la versión anterior",
+    "Copiando archivos",
+    "Arranque automático",
+    "Ajustes",
+    "Registrando en Aplicaciones",
+    "Abriendo liquid-shell",
+];
+const UNSTEPS: [&str; 4] = ["Cerrando liquid-shell", "Quitando el arranque", "Devolviendo los cursores", "Borrando archivos"];
+
+// ---------------------------------------------------------------------------------------------
+// Utilidades del sistema
+// ---------------------------------------------------------------------------------------------
+
+fn install_dir() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs").join(APP)
+}
+
+fn creds_exist() -> bool {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude").join(".credentials.json").exists()
+}
+
+/// Ejecuta un programa sin ventana y devuelve su salida.
+fn run(cmd: &str, args: &[&str]) -> (bool, String) {
+    match Command::new(cmd).args(args).creation_flags(NO_WINDOW).output() {
+        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
+        Err(_) => (false, String::new()),
+    }
+}
+
+fn open(target: &str) {
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Escribe un valor creando la clave si no existe (RegSetKeyValueW no la crea).
+fn reg_write(root: HKEY, sub: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
+    unsafe {
+        let mut k = HKEY::default();
+        if RegCreateKeyExW(root, &HSTRING::from(sub), Some(0), PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut k, None).is_ok() {
+            let _ = RegSetValueExW(k, &HSTRING::from(name), Some(0), kind, Some(data));
+            let _ = RegCloseKey(k);
+        }
+    }
+}
+
+fn as_bytes(v: &[u16]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2) }
+}
+
+fn reg_set_str(root: HKEY, sub: &str, name: &str, value: &str) {
+    reg_write(root, sub, name, REG_SZ, as_bytes(&wide(value)));
+}
+
+fn reg_set_expand(root: HKEY, sub: &str, name: &str, value: &str) {
+    reg_write(root, sub, name, REG_EXPAND_SZ, as_bytes(&wide(value)));
+}
+
+fn reg_set_dword(root: HKEY, sub: &str, name: &str, value: u32) {
+    reg_write(root, sub, name, REG_DWORD, &value.to_le_bytes());
+}
+
+fn reg_get_str(root: HKEY, sub: &str, name: &str) -> Option<String> {
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    unsafe {
+        RegGetValueW(root, &HSTRING::from(sub), &HSTRING::from(name), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, None, Some(buf.as_mut_ptr() as _), Some(&mut size))
+            .ok()
+            .ok()?;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+fn apply_cursors() {
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    }
+}
+
+fn seelen_active() -> bool {
+    let (ok, out) = run("schtasks", &["/query", "/tn", "\\Seelen\\Seelen UI Service", "/fo", "csv", "/nh"]);
+    ok && !out.to_lowercase().contains("deshabilitad") && !out.to_lowercase().contains("disabled")
+}
+
+/// Cierra liquid-shell (y la versión antigua "Vidrio") de forma ordenada: así devuelve la barra
+/// de tareas antes de sustituirlo.
+fn close_running() {
+    unsafe {
+        for class in [w!("LiquidShellDock"), w!("VidrioDock")] {
+            if let Ok(h) = FindWindowW(class, None) {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    for _ in 0..30 {
+        let alive = unsafe { FindWindowW(w!("LiquidShellDock"), None).is_ok() || FindWindowW(w!("VidrioDock"), None).is_ok() };
+        if !alive {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    run("taskkill", &["/f", "/im", "liquid-shell.exe"]);
+    run("taskkill", &["/f", "/im", "vidrio.exe"]);
+    // Servicio de uso de Python de versiones anteriores.
+    run("powershell", &["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ? { $_.CommandLine -like '*usage_server.py*' } | % { Stop-Process -Id $_.ProcessId -Force }"]);
+    for t in ["\\Vidrio\\Vidrio", "\\Vidrio\\Uso de Claude", "\\liquid-shell\\Uso de Claude"] {
+        run("schtasks", &["/delete", "/tn", t, "/f"]);
+    }
+    if let Ok(rd) = std::fs::read_dir(PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Start Menu\Programs\Startup")) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("Claude usage") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+fn task_xml(exe: &Path, user: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Author>{PUBLISHER}</Author><Description>Arranca liquid-shell al iniciar sesión.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command></Exec></Actions>
+</Task>"#,
+        exe.display()
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Options {
+    autostart: bool,
+    cursors: bool,
+    seelen: Option<bool>,
+}
+
+fn install(opts: Options, step: &dyn Fn(usize)) -> Result<(), String> {
+    let dir = install_dir();
+    step(0);
+    close_running();
+
+    step(1);
+    std::fs::create_dir_all(dir.join("cursores")).map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
+    let exe = dir.join("liquid-shell.exe");
+    std::fs::write(&exe, EXE).map_err(|e| format!("No se pudo copiar el programa: {e}"))?;
+    for (name, data) in CURSORES {
+        let _ = std::fs::write(dir.join("cursores").join(name), data);
+    }
+    if let Ok(me) = std::env::current_exe() {
+        let target = dir.join("liquid-shell-setup.exe");
+        if me != target {
+            let _ = std::fs::copy(&me, &target);
+        }
+    }
+
+    step(2);
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    if opts.autostart {
+        let xml = dir.join("tarea.xml");
+        // schtasks lee el XML en UTF-16.
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in task_xml(&exe, &user).encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&xml, bytes).map_err(|e| e.to_string())?;
+        let (ok, _) = run("schtasks", &["/create", "/tn", "\\liquid-shell\\liquid-shell", "/xml", &xml.to_string_lossy(), "/f"]);
+        let _ = std::fs::remove_file(&xml);
+        if !ok {
+            return Err("No se pudo registrar el arranque automático.".into());
+        }
+    } else {
+        run("schtasks", &["/delete", "/tn", "\\liquid-shell\\liquid-shell", "/f"]);
+    }
+
+    step(3);
+    if opts.seelen == Some(true) {
+        run("schtasks", &["/change", "/tn", "\\Seelen\\Seelen UI Service", "/disable"]);
+        run("taskkill", &["/f", "/im", "seelen-ui.exe"]);
+    }
+    let cursors_key = r"Control Panel\Cursors";
+    if opts.cursors {
+        // Respaldo de los cursores de antes (si no eran ya los nuestros).
+        let backup = dir.join("cursores").join("respaldo.txt");
+        let current = reg_get_str(HKEY_CURRENT_USER, cursors_key, "Arrow").unwrap_or_default();
+        if !backup.exists() && !current.to_lowercase().contains("flecha.cur") {
+            let mut text = format!("(default)={}\n", reg_get_str(HKEY_CURRENT_USER, cursors_key, "").unwrap_or_default());
+            for (k, _) in CURSOR_KEYS {
+                text += &format!("{k}={}\n", reg_get_str(HKEY_CURRENT_USER, cursors_key, k).unwrap_or_default());
+            }
+            let _ = std::fs::write(&backup, text);
+        }
+        for (k, f) in CURSOR_KEYS {
+            reg_set_expand(HKEY_CURRENT_USER, cursors_key, k, &dir.join("cursores").join(f).to_string_lossy());
+        }
+        reg_set_str(HKEY_CURRENT_USER, cursors_key, "", "liquid-shell (estilo Mac)");
+        apply_cursors();
+    }
+
+    step(4);
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell";
+    let setup = dir.join("liquid-shell-setup.exe");
+    reg_set_str(HKEY_CURRENT_USER, key, "DisplayName", "liquid-shell");
+    reg_set_str(HKEY_CURRENT_USER, key, "DisplayVersion", VERSION);
+    reg_set_str(HKEY_CURRENT_USER, key, "Publisher", PUBLISHER);
+    reg_set_str(HKEY_CURRENT_USER, key, "DisplayIcon", &exe.to_string_lossy());
+    reg_set_str(HKEY_CURRENT_USER, key, "InstallLocation", &dir.to_string_lossy());
+    reg_set_str(HKEY_CURRENT_USER, key, "UninstallString", &format!("\"{}\" --desinstalar", setup.display()));
+    reg_set_str(HKEY_CURRENT_USER, key, "URLInfoAbout", REPO);
+    reg_set_str(HKEY_CURRENT_USER, key, "HelpLink", &format!("{REPO}/issues"));
+    reg_set_dword(HKEY_CURRENT_USER, key, "NoModify", 1);
+    reg_set_dword(HKEY_CURRENT_USER, key, "NoRepair", 1);
+    reg_set_dword(HKEY_CURRENT_USER, key, "EstimatedSize", ((EXE.len() + 400_000) / 1024) as u32);
+
+    step(5);
+    if opts.autostart {
+        run("schtasks", &["/run", "/tn", "\\liquid-shell\\liquid-shell"]);
+    } else {
+        open(&exe.to_string_lossy());
+    }
+    Ok(())
+}
+
+fn uninstall(step: &dyn Fn(usize)) -> Result<(), String> {
+    let dir = install_dir();
+    step(0);
+    close_running();
+    step(1);
+    run("schtasks", &["/delete", "/tn", "\\liquid-shell\\liquid-shell", "/f"]);
+    step(2);
+    let backup = dir.join("cursores").join("respaldo.txt");
+    if let Ok(text) = std::fs::read_to_string(&backup) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let name = if k == "(default)" { "" } else { k };
+                reg_set_expand(HKEY_CURRENT_USER, r"Control Panel\Cursors", name, v);
+            }
+        }
+        apply_cursors();
+    }
+    step(3);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell"));
+    }
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else if !p.ends_with("liquid-shell-setup.exe") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    // El propio instalador se borra cuando termine (no puede borrarse mientras corre).
+    let cmd = format!("ping 127.0.0.1 -n 4 > nul & rmdir /s /q \"{}\"", dir.display());
+    let _ = Command::new("cmd").args(["/c", &cmd]).creation_flags(NO_WINDOW).spawn();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interfaz
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq)]
+enum Screen {
+    Welcome,
+    Working,
+    Done,
+    Failed(String),
+    ConfirmUninstall,
+    Uninstalled,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Toggle(usize),
+    Install,
+    Cancel,
+    Close,
+    Star,
+    Ideas,
+    Login,
+    Uninstall,
+}
+
+struct App {
+    hwnd: HWND,
+    d2d: ID2D1Factory,
+    dw: IDWriteFactory,
+    rt: Option<ID2D1HwndRenderTarget>,
+    screen: Screen,
+    opts: Options,
+    step: usize,
+    uninstall_mode: bool,
+    hits: Vec<(D2D_RECT_F, Hit)>,
+    hover: Option<Hit>,
+    scale: f32,
+}
+
+thread_local! {
+    static APP_STATE: RefCell<Option<App>> = const { RefCell::new(None) };
+    static ERR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
+}
+
+fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+impl App {
+    fn text(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: DWRITE_TEXT_ALIGNMENT, c: D2D1_COLOR_F) {
+        unsafe {
+            let Ok(f) = self.dw.CreateTextFormat(w!("Segoe UI Variable Display"), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * self.scale, w!("es-es")) else { return };
+            let _ = f.SetTextAlignment(align);
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            brush.SetColor(&c);
+            let wtxt: Vec<u16> = t.encode_utf16().collect();
+            rt.DrawText(&wtxt, &f, &r, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    fn rr(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
+        unsafe {
+            brush.SetColor(&c);
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius * self.scale, radiusY: radius * self.scale }, brush);
+        }
+    }
+
+    fn button(&mut self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, label: &str, h: Hit, primary: bool) {
+        let hover = self.hover == Some(h);
+        let c = if primary {
+            if hover { rgba(255, 150, 105, 1.0) } else { rgba(232, 130, 90, 1.0) }
+        } else {
+            rgba(255, 255, 255, if hover { 0.16 } else { 0.08 })
+        };
+        self.rr(rt, brush, r, 12.0, c);
+        self.text(rt, brush, label, r, 14.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER, rgba(255, 255, 255, 1.0));
+        self.hits.push((r, h));
+    }
+
+    fn paint(&mut self) {
+        let Some(rt) = self.rt.clone() else { return };
+        let s = self.scale;
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let (w, h) = (rc.right as f32, rc.bottom as f32);
+        self.hits.clear();
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&rgba(16, 16, 21, 1.0)));
+            let Ok(brush) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 1.0), None) else { return };
+            // Luces de fondo (cristal)
+            for (cx, cy, rad, c) in [(0.15, 0.0, 260.0, rgba(232, 130, 90, 0.16)), (0.95, 0.15, 230.0, rgba(122, 162, 247, 0.14)), (0.5, 1.05, 300.0, rgba(95, 214, 138, 0.06))] {
+                for k in 0..6 {
+                    let f = 1.0 - k as f32 / 6.0;
+                    brush.SetColor(&D2D1_COLOR_F { a: c.a * 0.35, ..c });
+                    let r = rad * s * f;
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: w * cx, Y: h * cy }, radiusX: r, radiusY: r }, &brush);
+                }
+            }
+            let pad = 36.0 * s;
+            let (l, r) = (pad, w - pad);
+            let white = rgba(255, 255, 255, 1.0);
+            let muted = rgba(255, 255, 255, 0.60);
+            let accent = rgba(232, 130, 90, 1.0);
+
+            // Cabecera
+            self.text(&rt, &brush, "liquid-shell", D2D_RECT_F { left: l, top: 30.0 * s, right: r, bottom: 76.0 * s }, 34.0, 800, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+            self.text(&rt, &brush, "Dock de cristal, Dynamic Island y centro de control para Windows 11", D2D_RECT_F { left: l, top: 76.0 * s, right: r, bottom: 98.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            self.text(&rt, &brush, "by JESUS LOPEZ DEV", D2D_RECT_F { left: l, top: 98.0 * s, right: r, bottom: 120.0 * s }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, accent);
+            self.text(&rt, &brush, &format!("v{VERSION}"), D2D_RECT_F { left: l, top: 30.0 * s, right: r, bottom: 50.0 * s }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+
+            let card = D2D_RECT_F { left: l, top: 140.0 * s, right: r, bottom: h - 96.0 * s };
+            self.rr(&rt, &brush, card, 16.0, rgba(255, 255, 255, 0.06));
+            let inner = D2D_RECT_F { left: card.left + 20.0 * s, top: card.top + 16.0 * s, right: card.right - 20.0 * s, bottom: card.bottom - 16.0 * s };
+            let bottom_row = D2D_RECT_F { left: l, top: h - 76.0 * s, right: r, bottom: h - 32.0 * s };
+
+            match self.screen.clone() {
+                Screen::Welcome => {
+                    let mut rows: Vec<(&str, &str, bool)> = vec![
+                        ("Arrancar con Windows", "Recomendado: se abre solo al iniciar sesión, sin avisos", self.opts.autostart),
+                        ("Cursores estilo Mac", "Flecha, mano y rueda de espera; se pueden quitar al desinstalar", self.opts.cursors),
+                    ];
+                    if let Some(v) = self.opts.seelen {
+                        rows.push(("Desactivar Seelen UI", "Está activo y chocaría con liquid-shell", v));
+                    }
+                    let mut y = inner.top;
+                    for (i, (title, sub, on)) in rows.iter().enumerate() {
+                        let row = D2D_RECT_F { left: inner.left, top: y, right: inner.right, bottom: y + 52.0 * s };
+                        self.hits.push((row, Hit::Toggle(i)));
+                        self.text(&rt, &brush, title, D2D_RECT_F { bottom: y + 28.0 * s, ..row }, 15.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+                        self.text(&rt, &brush, sub, D2D_RECT_F { top: y + 26.0 * s, right: row.right - 70.0 * s, ..row }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                        // Interruptor
+                        let sw = D2D_RECT_F { left: row.right - 48.0 * s, top: y + 14.0 * s, right: row.right, bottom: y + 40.0 * s };
+                        self.rr(&rt, &brush, sw, 13.0, if *on { rgba(52, 199, 89, 1.0) } else { rgba(255, 255, 255, 0.18) });
+                        let kx = if *on { sw.right - 13.0 * s } else { sw.left + 13.0 * s };
+                        brush.SetColor(&white);
+                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: kx, Y: (sw.top + sw.bottom) / 2.0 }, radiusX: 10.5 * s, radiusY: 10.5 * s }, &brush);
+                        y += 60.0 * s;
+                    }
+                    let login = if creds_exist() { "Claude: sesión de Claude Code encontrada" } else { "Claude: al terminar podrás iniciar sesión para ver tus límites" };
+                    self.text(&rt, &brush, login, D2D_RECT_F { top: inner.bottom - 40.0 * s, bottom: inner.bottom - 20.0 * s, ..inner }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    self.text(&rt, &brush, &format!("Se instalará en {}", install_dir().display()), D2D_RECT_F { top: inner.bottom - 20.0 * s, ..inner }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 255, 255, 0.40));
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 130.0 * s, ..bottom_row }, "Cancelar", Hit::Cancel, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Instalar", Hit::Install, true);
+                }
+                Screen::ConfirmUninstall => {
+                    self.text(&rt, &brush, "¿Desinstalar liquid-shell?", D2D_RECT_F { bottom: inner.top + 40.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+                    let lines = [
+                        "Se quitará el arranque automático y se borrarán los archivos.",
+                        "La barra de tareas de Windows y tus cursores vuelven a como estaban.",
+                        "Tu configuración (apps fijadas y orden) se conserva por si vuelves.",
+                    ];
+                    let mut y = inner.top + 52.0 * s;
+                    for t in lines {
+                        self.text(&rt, &brush, t, D2D_RECT_F { top: y, bottom: y + 24.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                        y += 26.0 * s;
+                    }
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 130.0 * s, ..bottom_row }, "Cancelar", Hit::Cancel, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Desinstalar", Hit::Uninstall, true);
+                }
+                Screen::Working => {
+                    let steps: &[&str] = if self.uninstall_mode { &UNSTEPS } else { &STEPS };
+                    let title = if self.uninstall_mode { "Desinstalando…" } else { "Instalando…" };
+                    self.text(&rt, &brush, title, D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+                    // Barra de progreso
+                    let bar = D2D_RECT_F { left: inner.left, top: inner.top + 46.0 * s, right: inner.right, bottom: inner.top + 54.0 * s };
+                    self.rr(&rt, &brush, bar, 4.0, rgba(255, 255, 255, 0.12));
+                    let frac = (self.step as f32 + 0.5) / steps.len() as f32;
+                    self.rr(&rt, &brush, D2D_RECT_F { right: bar.left + (bar.right - bar.left) * frac.min(1.0), ..bar }, 4.0, accent);
+                    let mut y = inner.top + 70.0 * s;
+                    for (i, t) in steps.iter().enumerate() {
+                        let (mark, c) = if i < self.step { ("✓", rgba(95, 214, 138, 1.0)) } else if i == self.step { ("•", accent) } else { ("·", rgba(255, 255, 255, 0.35)) };
+                        self.text(&rt, &brush, mark, D2D_RECT_F { left: inner.left, top: y, right: inner.left + 20.0 * s, bottom: y + 24.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, c);
+                        self.text(&rt, &brush, t, D2D_RECT_F { left: inner.left + 24.0 * s, top: y, right: inner.right, bottom: y + 24.0 * s }, 13.5, if i == self.step { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_LEADING, if i <= self.step { white } else { muted });
+                        y += 28.0 * s;
+                    }
+                }
+                Screen::Done => {
+                    self.text(&rt, &brush, "✓  ¡Listo! liquid-shell ya está en marcha", D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(95, 214, 138, 1.0));
+                    let tips = [
+                        "Dock abajo: arrastra iconos para ordenarlos; clic derecho para fijar o cerrar.",
+                        "Isla arriba: pasa el ratón para música, Claude, portapapeles y captura.",
+                        "Elemento de Claude: productividad y uso detallado. Bandeja: centro de control.",
+                        "Se desinstala desde Configuración › Aplicaciones, como cualquier programa.",
+                    ];
+                    let mut y = inner.top + 46.0 * s;
+                    for t in tips {
+                        self.text(&rt, &brush, t, D2D_RECT_F { top: y, bottom: y + 22.0 * s, ..inner }, 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                        y += 24.0 * s;
+                    }
+                    let row = D2D_RECT_F { left: inner.left, top: inner.bottom - 44.0 * s, right: inner.right, bottom: inner.bottom };
+                    let third = (row.right - row.left - 16.0 * s) / 3.0;
+                    let mut x = row.left;
+                    if !creds_exist() {
+                        self.button(&rt, &brush, D2D_RECT_F { left: x, right: x + third, ..row }, "Iniciar sesión en Claude", Hit::Login, false);
+                        x += third + 8.0 * s;
+                    }
+                    self.button(&rt, &brush, D2D_RECT_F { left: x, right: x + third, ..row }, "★  Estrella en GitHub", Hit::Star, false);
+                    x += third + 8.0 * s;
+                    self.button(&rt, &brush, D2D_RECT_F { left: x, right: x + third, ..row }, "Proponer mejoras", Hit::Ideas, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Cerrar", Hit::Close, true);
+                }
+                Screen::Uninstalled => {
+                    self.text(&rt, &brush, "liquid-shell se ha desinstalado", D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+                    self.text(&rt, &brush, "La barra de tareas de Windows vuelve a estar como antes. ¡Gracias por probarlo!", D2D_RECT_F { top: inner.top + 46.0 * s, bottom: inner.top + 70.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Cerrar", Hit::Close, true);
+                }
+                Screen::Failed(e) => {
+                    self.text(&rt, &brush, "No se pudo completar", D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 107, 107, 1.0));
+                    self.text(&rt, &brush, &e, D2D_RECT_F { top: inner.top + 46.0 * s, bottom: inner.top + 90.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 200.0 * s, ..bottom_row }, "Avisar del fallo", Hit::Ideas, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Cerrar", Hit::Close, true);
+                }
+            }
+            let _ = rt.EndDraw(None, None);
+        }
+    }
+
+    fn start_work(&mut self) {
+        self.screen = Screen::Working;
+        self.step = 0;
+        let hwnd = self.hwnd.0 as isize;
+        let opts = self.opts;
+        let un = self.uninstall_mode;
+        std::thread::spawn(move || {
+            let post = |m: u32, wp: usize, lp: isize| unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as _)), m, WPARAM(wp), LPARAM(lp));
+            };
+            let step = |i: usize| post(WM_STEP, i, 0);
+            let r = if un { uninstall(&step) } else { install(opts, &step) };
+            match r {
+                Ok(()) => post(WM_DONE, 0, 0),
+                Err(e) => {
+                    let p = Box::into_raw(Box::new(e));
+                    post(WM_DONE, 1, p as isize);
+                }
+            }
+        });
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        let Some(h) = self.hits.iter().rev().find(|(r, _)| contains(r, x, y)).map(|(_, h)| *h) else { return };
+        match h {
+            Hit::Toggle(0) => self.opts.autostart = !self.opts.autostart,
+            Hit::Toggle(1) => self.opts.cursors = !self.opts.cursors,
+            Hit::Toggle(_) => self.opts.seelen = self.opts.seelen.map(|v| !v),
+            Hit::Install | Hit::Uninstall => self.start_work(),
+            Hit::Cancel | Hit::Close => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            },
+            Hit::Star => open(REPO),
+            Hit::Ideas => open(&format!("{REPO}/issues")),
+            Hit::Login => {
+                // Claude Code: si está instalado, se abre para hacer /login; si no, su página.
+                let (has, _) = run("where", &["claude"]);
+                if has {
+                    let _ = Command::new("cmd").args(["/c", "start", "Claude Code", "cmd", "/k", "echo Escribe /login para iniciar sesion y luego /exit & claude"]).spawn();
+                } else {
+                    open("https://claude.com/product/claude-code");
+                }
+            }
+        }
+    }
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP_STATE.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let x = (lp.0 & 0xFFFF) as i16 as f32;
+        let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                with_app(|a| a.paint());
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                with_app(|a| {
+                    if let Some(rt) = &a.rt {
+                        let _ = rt.Resize(&D2D_SIZE_U { width: (lp.0 & 0xFFFF) as u32, height: ((lp.0 >> 16) & 0xFFFF) as u32 });
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let changed = with_app(|a| {
+                    let h = a.hits.iter().rev().find(|(r, _)| contains(r, x, y)).map(|(_, h)| *h);
+                    let c = h != a.hover;
+                    a.hover = h;
+                    c
+                });
+                if changed == Some(true) {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                let hand = with_app(|a| a.hover.is_some()).unwrap_or(false);
+                SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => LRESULT(1),
+            WM_LBUTTONUP => {
+                with_app(|a| a.click(x, y));
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_STEP => {
+                with_app(|a| a.step = wp.0);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_DONE => {
+                with_app(|a| {
+                    a.screen = if wp.0 == 0 {
+                        if a.uninstall_mode { Screen::Uninstalled } else { Screen::Done }
+                    } else {
+                        let e = *Box::from_raw(lp.0 as *mut String);
+                        Screen::Failed(e)
+                    };
+                });
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+fn main() -> windows::core::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let uninstall_mode = args.iter().any(|a| a == "--desinstalar");
+    unsafe {
+        // Hace falta ser administrador para registrar el arranque elevado: se pide una vez.
+        if !IsUserAnAdmin().as_bool() {
+            let me = std::env::current_exe().unwrap_or_default();
+            let params = if uninstall_mode { "--desinstalar" } else { "" };
+            let r = ShellExecuteW(None, w!("runas"), &HSTRING::from(me.as_os_str()), &HSTRING::from(params), PCWSTR::null(), SW_SHOWNORMAL);
+            if r.0 as isize <= 32 {
+                MessageBoxW(None, w!("Hace falta permiso de administrador para instalar liquid-shell."), w!("liquid-shell"), MB_ICONINFORMATION);
+            }
+            return Ok(());
+        }
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let hinst = GetModuleHandleW(None)?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("LiquidShellSetup"),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let title = if uninstall_mode { w!("Desinstalar liquid-shell") } else { w!("Instalar liquid-shell") };
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("LiquidShellSetup"),
+            title,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            100,
+            100,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        let on: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
+        let caption: u32 = 0x0015_1010; // BGR del fondo
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as _, 4);
+        // Tamaño según la escala de la pantalla, centrado.
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let scale = dpi as f32 / 96.0;
+        let (cw, ch) = ((640.0 * scale) as i32, (500.0 * scale) as i32);
+        let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        let _ = AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE::default(), dpi);
+        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let _ = SetWindowPos(hwnd, None, (sw - ww) / 2, (sh - wh) / 2, ww, wh, SWP_NOZORDER);
+
+        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd,
+            pixelSize: D2D_SIZE_U { width: rc.right as u32, height: rc.bottom as u32 },
+            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+        };
+        let rt = d2d.CreateHwndRenderTarget(&props, &hprops).ok();
+        let seelen = if uninstall_mode { None } else { seelen_active().then_some(true) };
+        APP_STATE.with(|a| {
+            *a.borrow_mut() = Some(App {
+                hwnd,
+                d2d,
+                dw,
+                rt,
+                screen: if uninstall_mode { Screen::ConfirmUninstall } else { Screen::Welcome },
+                opts: Options { autostart: true, cursors: true, seelen },
+                step: 0,
+                uninstall_mode,
+                hits: Vec::new(),
+                hover: None,
+                scale,
+            })
+        });
+        let _ = ERR.with(|e| e.borrow().len());
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        with_app(|a| {
+            let _ = &a.d2d;
+        });
+    }
+    Ok(())
+}

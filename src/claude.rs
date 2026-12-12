@@ -5,8 +5,6 @@
 //! se pisarían el token de renovación y la sesión acabaría invalidada. Cuando Seelen se retire,
 //! esa lógica pasará aquí y el script desaparecerá.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,16 +97,7 @@ fn parse_day(x: &Value) -> Day {
 
 pub type Shared = Arc<Mutex<Option<Usage>>>;
 
-fn fetch() -> Result<Usage, String> {
-    let addr = "127.0.0.1:47815".parse().unwrap();
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|_| "el resumen local no responde".to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(30))).ok();
-    s.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").map_err(|e| e.to_string())?;
-    let mut buf = Vec::new();
-    s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&buf);
-    let body = text.split_once("\r\n\r\n").map(|x| x.1).ok_or("respuesta vacía")?;
-    let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+fn parse(v: &Value) -> Result<Usage, String> {
     let lim = |k: &str| -> Option<Limit> {
         let o = v.get("limits")?.get(k)?;
         Some(Limit {
@@ -186,12 +175,15 @@ fn pairs(v: &Value, key: &str) -> Vec<(String, u32)> {
         .unwrap_or_default()
 }
 
-/// Hilo que actualiza los datos cada minuto y avisa a la ventana del dock.
+/// Hilo que actualiza los datos cada minuto y avisa a la ventana del dock. Los límites del plan se
+/// piden a Anthropic como mucho cada 5 min (ver `usage.rs`).
 pub fn spawn(hwnd: HWND, shared: Shared) {
     let raw = hwnd.0 as isize;
     std::thread::spawn(move || {
+        let mut collector = crate::usage::Collector::new();
         loop {
-            let u = fetch().unwrap_or_else(|e| Usage { error: Some(e), ..Default::default() });
+            let v = collector.collect();
+            let u = parse(&v).unwrap_or_else(|e| Usage { error: Some(e), ..Default::default() });
             *shared.lock().unwrap() = Some(u);
             unsafe {
                 let _ = PostMessageW(Some(HWND(raw as _)), WM_CLAUDE, WPARAM(0), LPARAM(0));

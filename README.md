@@ -8,20 +8,15 @@ Escrito en Rust sobre Win32, Direct2D/DirectWrite y `Windows.UI.Composition` (de
 
 ## Instalación
 
-Necesitas Windows 11. En el otro PC:
+1. Descarga **`liquid-shell-setup.exe`** de la última versión en [Releases](https://github.com/JesusLopezDAW/liquid-shell/releases/latest).
+2. Ábrelo, acepta el aviso de administrador y pulsa **Instalar**. Tarda unos segundos.
+   - Elige si quieres que arranque con Windows (recomendado), los cursores estilo Mac y, si lo tienes, desactivar Seelen UI.
+   - Para ver los límites de tu plan de Claude hace falta haber iniciado sesión en Claude Code una vez; si no, el instalador te ofrece hacerlo al terminar.
+3. Listo: el dock y la isla aparecen solos.
 
-1. Descarga el proyecto: botón **Code → Download ZIP** en GitHub (o `git clone https://github.com/JesusLopezDAW/liquid-shell.git`) y descomprímelo.
-2. Clic derecho en **`instalar.ps1` → Ejecutar con PowerShell** (o en una terminal: `powershell -ExecutionPolicy Bypass -File instalar.ps1`).
-3. Acepta el aviso de administrador y sigue la guía. El instalador:
-   - instala lo que falte con `winget` (te pregunta antes): Rust y las herramientas de compilación para compilar liquid-shell, Python para el servicio de uso de Claude y, si hace falta, Node.js y Claude Code;
-   - te abre Claude Code para que inicies sesión (`/login`) una sola vez: así salen los límites de tu plan;
-   - copia todo a `%LOCALAPPDATA%\Programs\liquid-shell`;
-   - deja liquid-shell y el servicio de uso arrancando al iniciar sesión (liquid-shell como administrador, sin avisos);
-   - desactiva Seelen UI si lo tenías (te pregunta) y, si quieres, pone los cursores estilo Mac.
+No necesita nada más (ni Python, ni Rust). Se instala en `%LOCALAPPDATA%\Programs\liquid-shell` y se desinstala desde **Configuración › Aplicaciones › Aplicaciones instaladas**, como cualquier programa: devuelve la barra de tareas y los cursores originales. Si liquid-shell se cierra o falla, la barra de tareas de Windows vuelve a aparecer sola.
 
-Se puede volver a ejecutar para actualizar. Para quitarlo: `desinstalar.ps1` (devuelve la barra de tareas y los cursores originales; tu configuración de `%APPDATA%\liquid-shell` se conserva salvo con `-BorrarConfiguracion`).
-
-Si liquid-shell se cierra o falla, la barra de tareas de Windows vuelve a aparecer sola.
+**Desde el código**: `powershell -ExecutionPolicy Bypass -File instalar.ps1` compila y abre el mismo instalador (instala Rust si hace falta).
 
 ## Funciones
 
@@ -46,17 +41,18 @@ Si liquid-shell se cierra o falla, la barra de tareas de Windows vuelve a aparec
 
 ## Datos de Claude
 
-`servicio-claude/usage_server.py` es un pequeño servicio local (solo `127.0.0.1:47815`):
-- lee las transcripciones de Claude Code (`~/.claude/projects`) para el detalle por día, proyecto y modelo;
+liquid-shell calcula el uso de Claude él mismo (`src/usage.rs`), sin servicios aparte:
+- lee las transcripciones de Claude Code (`~/.claude/projects`) de forma incremental para el detalle por día, proyecto y modelo;
 - consulta los límites del plan a Anthropic con el inicio de sesión de Claude Code (`~/.claude/.credentials.json`) y lo renueva cuando caduca; como mucho una consulta cada 5 minutos (Anthropic admite unas 30 por hora);
-- guarda los últimos límites buenos para mostrarlos al arrancar o si no hay conexión.
+- guarda los últimos límites buenos en `%APPDATA%\liquid-shell` para mostrarlos al arrancar o si no hay conexión.
 
-liquid-shell no lee ni guarda credenciales: solo pide los datos a ese servicio.
+Nada sale del PC salvo esas consultas a Anthropic.
 
 ## Desarrollo
 
 ```powershell
 cargo build --release
+.\tools\empaquetar.ps1                     # crea dist\liquid-shell-setup.exe
 .\target\release\liquid-shell.exe                 # arranca (oculta la barra de tareas)
 .\target\release\liquid-shell.exe --quit          # cierra la instancia abierta y devuelve la barra
 .\target\release\liquid-shell.exe --keep-taskbar  # sin ocultar la barra nativa
@@ -68,7 +64,8 @@ Estructura:
 - `src/dock.rs` dock y paneles; `src/dock/island.rs` Dynamic Island.
 - `src/tray.rs` bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía todo a la de explorer).
 - `src/media.rs` música (controles multimedia del sistema), `src/audio.rs` volumen y salidas, `src/control.rs` centro de control.
-- `src/activity.rs` sesiones de Claude Code y micrófono/cámara; `src/claude.rs` datos del servicio de uso.
+- `src/activity.rs` sesiones de Claude Code y micrófono/cámara; `src/usage.rs` y `src/claude.rs` uso y límites de Claude.
+- `instalador/` el instalador gráfico (lleva dentro el programa ya compilado).
 - `src/glasswin.rs`, `src/gfx.rs` cristal y dibujo.
 
 Configuración en `%APPDATA%\liquid-shell\`: `fijadas.txt` (apps fijadas; la primera vez se copian de la barra de Windows) y `orden.txt` (orden de los iconos).
