@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{HSTRING, w};
 use windows_numerics::Vector2;
@@ -43,7 +44,7 @@ pub fn level_color(pct: f32) -> D2D1_COLOR_F {
 
 pub struct Text {
     dw: IDWriteFactory,
-    formats: HashMap<(u32, i32, i32), IDWriteTextFormat>,
+    formats: HashMap<(u32, i32, i32, u8), IDWriteTextFormat>,
 }
 
 impl Text {
@@ -52,14 +53,28 @@ impl Text {
     }
 
     pub fn format(&mut self, size: f32, weight: i32, align: DWRITE_TEXT_ALIGNMENT) -> Option<IDWriteTextFormat> {
-        let key = ((size * 10.0) as u32, weight, align.0);
+        self.format_ex(size, weight, align, 0)
+    }
+
+    /// Una sola línea, cortada con «…» si no cabe.
+    pub fn line(&mut self, size: f32, weight: i32, align: DWRITE_TEXT_ALIGNMENT) -> Option<IDWriteTextFormat> {
+        self.format_ex(size, weight, align, 1)
+    }
+
+    /// Fuente de iconos de Windows 11 (Segoe Fluent Icons), centrada.
+    pub fn icons(&mut self, size: f32) -> Option<IDWriteTextFormat> {
+        self.format_ex(size, 400, DWRITE_TEXT_ALIGNMENT_CENTER, 2)
+    }
+
+    fn format_ex(&mut self, size: f32, weight: i32, align: DWRITE_TEXT_ALIGNMENT, kind: u8) -> Option<IDWriteTextFormat> {
+        let key = ((size * 10.0) as u32, weight, align.0, kind);
         if let Some(f) = self.formats.get(&key) {
             return Some(f.clone());
         }
         let f = unsafe {
             self.dw
                 .CreateTextFormat(
-                    w!("Segoe UI Variable Display"),
+                    if kind == 2 { w!("Segoe Fluent Icons") } else { w!("Segoe UI Variable Display") },
                     None,
                     DWRITE_FONT_WEIGHT(weight),
                     DWRITE_FONT_STYLE_NORMAL,
@@ -72,6 +87,13 @@ impl Text {
         unsafe {
             let _ = f.SetTextAlignment(align);
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if kind == 1 {
+                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                if let Ok(sign) = self.dw.CreateEllipsisTrimmingSign(&f) {
+                    let _ = f.SetTrimming(&trim, &sign);
+                }
+            }
         }
         self.formats.insert(key, f.clone());
         Some(f)

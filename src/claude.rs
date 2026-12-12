@@ -20,6 +20,10 @@ pub const WM_CLAUDE: u32 = 0x8000 + 1; // WM_APP + 1
 pub struct Limit {
     pub pct: u32,
     pub resets: String,
+    /// Si al ritmo actual se llega al 100 % antes del reinicio: cuándo.
+    pub eta: Option<String>,
+    /// Si no se llega: % estimado al reiniciar.
+    pub projected: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -31,6 +35,17 @@ pub struct Usage {
     pub today_tokens: u64,
     pub today_msgs: u64,
     pub week_tokens: u64,
+    pub week_msgs: u64,
+    pub cache_today: u64,
+    pub updated: String,
+    /// Tokens de los últimos 7 días; el último es hoy.
+    pub days: Vec<u64>,
+    pub models: Vec<(String, u64)>,
+    /// Límites semanales por modelo, p. ej. ("Fable", 69).
+    pub scoped: Vec<(String, u32)>,
+    /// Reparto del uso semanal por producto, en % del límite.
+    pub breakdown: Vec<(String, u32)>,
+    pub credits: Option<String>,
 }
 
 pub type Shared = Arc<Mutex<Option<Usage>>>;
@@ -50,6 +65,8 @@ fn fetch() -> Result<Usage, String> {
         Some(Limit {
             pct: o.get("pct")?.as_f64()? as u32,
             resets: o.get("resetsTxt").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            eta: o.get("etaTxt").and_then(|x| x.as_str()).map(String::from),
+            projected: o.get("projected").and_then(|x| x.as_u64()).map(|x| x as u32),
         })
     };
     let n = |a: &str, b: &str| v.get(a).and_then(|x| x.get(b)).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -61,7 +78,35 @@ fn fetch() -> Result<Usage, String> {
         today_tokens: n("today", "in") + n("today", "out"),
         today_msgs: n("today", "msgs"),
         week_tokens: n("week", "in") + n("week", "out"),
+        week_msgs: n("week", "msgs"),
+        cache_today: n("today", "cache"),
+        updated: v.get("updated").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        days: v.get("days").and_then(|d| d.as_array()).map(|a| a.iter().map(|x| x.get("t").and_then(|t| t.as_u64()).unwrap_or(0)).collect()).unwrap_or_default(),
+        models: v
+            .get("models")
+            .and_then(|d| d.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| Some((m.get(0)?.as_str()?.trim_start_matches("claude-").to_string(), m.get(1)?.as_u64()?)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        scoped: pairs(&v, "scoped"),
+        breakdown: pairs(&v, "breakdown"),
+        credits: v.get("limits").and_then(|l| l.get("creditsTxt")).and_then(|x| x.as_str()).map(String::from),
     })
+}
+
+fn pairs(v: &Value, key: &str) -> Vec<(String, u32)> {
+    v.get("limits")
+        .and_then(|l| l.get(key))
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| Some((x.get("name")?.as_str()?.to_string(), x.get("pct")?.as_u64()? as u32)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Hilo que actualiza los datos cada minuto y avisa a la ventana del dock.

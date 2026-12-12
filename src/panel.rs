@@ -1,0 +1,160 @@
+//! Ventana emergente de cristal para paneles (uso de Claude, etc.).
+//! Se cierra sola al perder el foco o con Esc. El contenido lo dibuja el dock.
+
+use windows::UI::Color;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+
+use crate::glasswin::{Comp, GlassWindow};
+
+const CLASS: PCWSTR = w!("VidrioPanel");
+
+/// Ratón dentro del panel, reenviado al dock: wParam = mensaje original, lParam = coordenadas.
+pub const WM_PANEL_MOUSE: u32 = 0x8000 + 5;
+
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+/// Momento (GetTickCount) en que el panel se cerró por perder el foco.
+static HIDDEN_AT: AtomicU32 = AtomicU32::new(0);
+
+/// ¿Se acaba de cerrar el panel (por el mismo clic que lo volvería a abrir)?
+pub fn just_hidden() -> bool {
+    let t = HIDDEN_AT.load(Ordering::Relaxed);
+    t != 0 && unsafe { GetTickCount() }.wrapping_sub(t) < 300
+}
+
+fn forward(msg: u32, lp: LPARAM) {
+    let owner = OWNER.load(Ordering::Relaxed);
+    if owner != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(owner as _)), WM_PANEL_MOUSE, WPARAM(msg as usize), lp);
+        }
+    }
+}
+
+pub struct Panel {
+    pub hwnd: HWND,
+    pub glass: GlassWindow,
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 && crate::apps::is_capture_tool(HWND(lp.0 as _)) => {
+                // Impr Pant / Recortes: dejar el panel a la vista para poder capturarlo y
+                // cerrarlo cuando termine la captura.
+                SetTimer(Some(hwnd), 1, 300, None);
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == 1 => {
+                if !crate::apps::is_capture_tool(GetForegroundWindow()) {
+                    let _ = KillTimer(Some(hwnd), 1);
+                    if GetForegroundWindow() != hwnd {
+                        HIDDEN_AT.store(GetTickCount(), Ordering::Relaxed);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        forward(0x02A3, LPARAM(0));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 => {
+                if IsWindowVisible(hwnd).as_bool() {
+                    HIDDEN_AT.store(GetTickCount(), Ordering::Relaxed);
+                }
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                forward(0x02A3, LPARAM(0));
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tme);
+                forward(msg, lp);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                SetCapture(hwnd);
+                forward(msg, lp);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                forward(msg, lp);
+                LRESULT(0)
+            }
+            WM_RBUTTONUP | WM_LBUTTONDBLCLK | 0x02A3 => {
+                forward(msg, lp);
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+impl Panel {
+    pub fn new(comp: &Comp, owner: HWND) -> windows::core::Result<Self> {
+        OWNER.store(owner.0 as isize, Ordering::Relaxed);
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc_),
+                hInstance: hinst.into(),
+                lpszClassName: CLASS,
+                style: CS_DBLCLKS,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+                CLASS,
+                w!("Vidrio"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )?;
+            let glass = GlassWindow::new(comp, hwnd, Color { A: 190, R: 20, G: 20, B: 24 })?;
+            Ok(Self { hwnd, glass })
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd).as_bool() }
+    }
+
+    pub fn hide(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    /// Coloca el panel (píxeles de pantalla) y le da el foco para que se cierre al hacer clic fuera.
+    pub fn show(&mut self, x: i32, y: i32, w: i32, h: i32, radius: f32) {
+        let _ = self.glass.resize(w, h, radius);
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+}

@@ -13,17 +13,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_CONTROL, VK_MENU,
 };
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription};
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    IShellItem2, IShellLinkW, SHCreateItemFromParsingName, ShellExecuteW, ShellLink,
+    IShellItem2, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync,
+    GetWindowTextW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync,
+    SwitchToThisWindow,
     WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -124,6 +125,36 @@ fn is_cloaked(hwnd: HWND) -> bool {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Nombres (en el idioma de Windows)
+// ---------------------------------------------------------------------------------------------
+
+/// Nombre que muestra Windows para un .lnk, un .exe o `shell:AppsFolder\<aumid>`.
+/// Para los .exe usa la descripción del archivo ("Administrador de tareas"), no el nombre del exe.
+pub fn display_name(source: &str) -> Option<String> {
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(source), None).ok()?;
+        if source.to_lowercase().ends_with(".exe") {
+            if let Ok(p) = item.GetString(&PKEY_FileDescription) {
+                let s = p.to_string().ok();
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+                if let Some(s) = s.filter(|s| !s.trim().is_empty()) {
+                    return Some(s.trim().to_string());
+                }
+            }
+        }
+        let p = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s.map(|s| s.trim_end_matches(".exe").trim_end_matches(".lnk").to_string())
+    }
+}
+
+pub fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
 // ---------------------------------------------------------------------------------------------
 // Ventanas abiertas
 // ---------------------------------------------------------------------------------------------
@@ -245,7 +276,8 @@ pub fn pinned_from_windows_taskbar() -> Vec<Pinned> {
         if path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("lnk")) != Some(true) {
             continue;
         }
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = display_name(&path.to_string_lossy())
+            .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
         let info = resolve_lnk(&path);
         let target_exe = info
             .as_ref()
@@ -269,9 +301,44 @@ pub fn pinned_from_windows_taskbar() -> Vec<Pinned> {
 // Acciones
 // ---------------------------------------------------------------------------------------------
 
+/// Abre algo a través del propio Explorador de Windows (`IShellDispatch2::ShellExecute` en la
+/// vista del escritorio). Así el programa nace hijo de explorer.exe, con permisos normales,
+/// aunque Vidrio se esté ejecutando como administrador.
+fn launch_via_explorer(target: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, IDispatch, IServiceProvider};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::core::BSTR;
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let loc = VARIANT::from(0i32); // CSIDL_DESKTOP
+        let mut hwnd = 0i32;
+        let disp: IDispatch = windows.FindWindowSW(&loc, &VARIANT::default(), SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let sp: IServiceProvider = disp.cast()?;
+        let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let bg: IDispatch = view.GetItemObject(SVGIO_BACKGROUND)?;
+        let folder: IShellFolderViewDual = bg.cast()?;
+        let app: IShellDispatch2 = folder.Application()?.cast()?;
+        app.ShellExecute(
+            &BSTR::from(target),
+            &VARIANT::from(BSTR::new()),
+            &VARIANT::from(BSTR::new()),
+            &VARIANT::from(BSTR::from("open")),
+            &VARIANT::from(1i32), // SW_SHOWNORMAL
+        )
+    }
+}
+
 pub fn launch(target: &str) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if launch_via_explorer(target).is_ok() {
+            return;
+        }
         ShellExecuteW(
             None,
             w!("open"),
@@ -312,11 +379,35 @@ fn tap_keys(keys: &[VIRTUAL_KEY]) {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
+/// ¿Es una ventana de la herramienta de capturas (Impr Pant, Win+Mayús+S, Recortes)?
+pub fn is_capture_tool(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let exe = window_exe(hwnd).unwrap_or_default().to_lowercase();
+    exe.ends_with("\\screenclippinghost.exe") || exe.ends_with("\\snippingtool.exe") || exe.ends_with("\\screensketch.exe")
+}
+
+/// Pulsa una combinación de teclas (p. ej. Win+A): baja todas y las suelta en orden inverso.
+pub fn hotkey(keys: &[VIRTUAL_KEY]) {
+    let mk = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    let mut inputs: Vec<INPUT> = keys.iter().map(|&k| mk(k, false)).collect();
+    inputs.extend(keys.iter().rev().map(|&k| mk(k, true)));
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
 /// Lleva una ventana al frente de forma fiable (Windows limita `SetForegroundWindow`).
 pub fn focus(hwnd: HWND) {
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
+            if IsIconic(hwnd).as_bool() {
+                SwitchToThisWindow(hwnd, true);
+                return;
+            }
         }
         let _ = SetForegroundWindow(hwnd);
         if wait_foreground(hwnd) {
@@ -337,6 +428,12 @@ pub fn focus(hwnd: HWND) {
         // Pulsar Alt y luego Ctrl desbloquea SetForegroundWindow sin dejar la otra app en modo menú.
         tap_keys(&[VK_MENU, VK_CONTROL]);
         let _ = SetForegroundWindow(hwnd);
+        if wait_foreground(hwnd) {
+            return;
+        }
+        // Ventanas de administrador (Administrador de tareas...): Windows bloquea ShowWindow
+        // desde un programa normal, pero sí deja traerlas y restaurarlas con SwitchToThisWindow.
+        SwitchToThisWindow(hwnd, true);
     }
 }
 

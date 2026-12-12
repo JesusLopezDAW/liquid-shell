@@ -1,55 +1,76 @@
 //! Ventana del dock: disposición, dibujo con Direct2D, ratón y animaciones.
 //!
+//! La ventana es algo mayor que la cápsula de cristal: deja sitio arriba y a los lados para la
+//! magnificación (los iconos crecen hacia arriba y la cápsula se ensancha, como en macOS).
+//! En reposo la ventana se recorta a la cápsula con una región, así que los clics alrededor
+//! llegan a lo que haya debajo.
+//!
 //! Consumo: sin animaciones activas no hay temporizadores de 60 fps; solo se redibuja cuando
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
+
+mod island;
 
 use std::collections::HashMap;
 use std::time::Instant;
 
+use windows::UI::Color;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
     ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
+    BeginPaint, CreateRectRgn, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    PAINTSTRUCT, SetWindowRgn,
 };
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_A, VK_LWIN, VK_N};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsIconic, KillTimer,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WS_THICKFRAME,
 };
 use windows::core::Interface;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::apps::{self, AppKey, AppWindow, Pinned};
 use crate::claude::{self, Shared as ClaudeShared, Usage};
 use crate::gfx::{self, Text, color, hex, level_color};
-use crate::icons::IconCache;
-use crate::sysinfo::{self, Clock, Cpu, Ram};
 use crate::glasswin::{Comp, GlassWindow};
+use crate::media::{self, Media};
+use crate::tray::{self, TrayIcon};
+use crate::icons::IconCache;
+use crate::menu::{self, Entry};
+use crate::panel::Panel;
+use crate::sysinfo::{self, Clock, Cpu, Ram};
 use crate::tooltip::Tooltip;
-use windows::UI::Color;
 
 pub const TIMER_ANIM: usize = 1;
 pub const TIMER_EDGE: usize = 2;
 pub const TIMER_SYS: usize = 3;
 pub const TIMER_TIP: usize = 4;
+pub const TIMER_MEDIA: usize = 5;
+pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
-const ICON: f32 = 44.0; // tamaño base de cada elemento, en píxeles lógicos
-const GAP: f32 = 10.0;
-const SEP: f32 = 14.0; // hueco extra donde va el separador apps | widgets
-const PAD_X: f32 = 16.0;
-const PAD_Y: f32 = 14.0;
+// Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
+const ICON: f32 = 32.0;
+const GAP: f32 = 12.0;
+const SEP: f32 = 12.0; // hueco extra donde va el separador apps | widgets
+const PAD_X: f32 = 14.0;
+const PAD_Y: f32 = 12.0;
+const CAP_H: f32 = PAD_Y * 2.0 + ICON;
+const RADIUS: f32 = 18.0;
 const MARGIN_BOTTOM: f32 = 8.0;
-const HOVER_SCALE: f32 = 1.18;
-const NEIGHBOR_SCALE: f32 = 1.08;
+// Magnificación
+const MAG_MAX: f32 = 1.55; // escala del icono bajo el ratón
+const MAG_RANGE: f32 = 2.4 * (ICON + GAP); // distancia a la que deja de notarse
+const HEAD: f32 = (MAG_MAX - 1.0) * ICON + 6.0; // sitio libre encima de la cápsula
+const EXTRA_W: f32 = 72.0; // sitio libre a los lados (se reparte entre los dos)
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -57,6 +78,53 @@ pub enum Kind {
     Claude,
     System,
     Clock,
+    Media,
+    Tray,
+}
+
+/// Qué muestra el panel emergente.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PanelKind {
+    Claude,
+    Media,
+    Tray,
+}
+
+/// Zonas pulsables dentro del panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    MediaPrev,
+    MediaPlay,
+    MediaNext,
+    MediaOpen,
+    Tray(usize),
+    VolMute,
+    VolBar,
+    QuickSettings,
+    Notifications,
+    Device(usize),
+}
+
+/// Icono que se está arrastrando para reordenar.
+struct Drag {
+    key: String,
+    start_x: i32,
+    active: bool,
+    /// X lógica del ratón y distancia entre el ratón y el centro del icono al empezar.
+    x: f32,
+    grab: f32,
+}
+
+/// Identificador estable de un elemento del dock (para guardar el orden).
+fn item_key(it: &Item) -> String {
+    if let Some(p) = &it.pinned {
+        return format!("pin:{}", p.launch);
+    }
+    match &it.key {
+        Some(AppKey::Aumid(a)) => format!("aumid:{a}"),
+        Some(AppKey::Exe(e)) => format!("exe:{e}"),
+        None => it.icon_source.clone(),
+    }
 }
 
 pub struct Item {
@@ -66,7 +134,6 @@ pub struct Item {
     pub windows: Vec<HWND>,
     pub icon_source: String,
     pub name: String,
-    pub scale: f32,
 }
 
 impl Item {
@@ -78,9 +145,17 @@ impl Item {
             windows: Vec::new(),
             icon_source: format!("widget:{kind:?}"),
             name: String::new(),
-            scale: 1.0,
         }
     }
+}
+
+/// Disposición de un instante: centro y escala de cada elemento y la cápsula, en lógicos
+/// relativos a la ventana.
+struct Frame {
+    centers: Vec<f32>,
+    scales: Vec<f32>,
+    cap_left: f32,
+    cap_w: f32,
 }
 
 pub struct Dock {
@@ -97,14 +172,24 @@ pub struct Dock {
     glass: GlassWindow,
     bitmaps: HashMap<String, Option<ID2D1Bitmap>>,
     tip: Tooltip,
+    panel: Panel,
+    names: HashMap<String, String>,
+    menu_target: Option<usize>,
+    menu_windows: Vec<HWND>,
     hover: Option<usize>,
     pressed: Option<usize>,
     pub foreground: HWND,
+    // Magnificación
+    cursor_x: f32, // última X del ratón (lógica, relativa a la ventana)
+    inside: bool,  // el ratón está sobre el dock
+    mag: f32,      // 0 = en reposo, 1 = magnificación completa
+    full_region: bool,
     // Mostrar / ocultar
     pub hidden: bool,
     visible_frac: f32, // 1 = totalmente visible, 0 = escondido bajo el borde
     last_tick: Instant,
     scale_dpi: f32,
+    win_size: (i32, i32),
     // Datos de los widgets
     cpu: Cpu,
     cpu_pct: f32,
@@ -112,22 +197,42 @@ pub struct Dock {
     clock: Clock,
     claude_shared: ClaudeShared,
     claude: Option<Usage>,
-    shaped: (i32, i32),
+    media_shared: media::Shared,
+    media: Option<Media>,
+    media_bmp: Option<(u64, Option<ID2D1Bitmap>)>,
+    tray: Vec<TrayIcon>,
+    tray_bmps: HashMap<u64, Option<ID2D1Bitmap>>,
+    // Panel
+    panel_kind: Option<PanelKind>,
+    hits: Vec<(D2D_RECT_F, Hit)>,
+    panel_hover: Option<Hit>,
+    volume: Option<(f32, bool)>,
+    vol_drag: bool,
+    devices: Vec<crate::audio::Device>,
+    pub island: island::Island,
+    // Orden y arrastre
+    order: Vec<String>,
+    drag: Option<Drag>,
+    slide: HashMap<String, f32>,
 }
 
 impl Dock {
-    pub fn new(hwnd: HWND, own_pid: u32, claude_shared: ClaudeShared) -> windows::core::Result<Self> {
+    pub fn new(hwnd: HWND, own_pid: u32, claude_shared: ClaudeShared, media_shared: media::Shared) -> windows::core::Result<Self> {
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
         let d2d: ID2D1Factory = comp.factory.cast()?;
         let tip = Tooltip::new(hwnd, &comp)?;
+        let panel = Panel::new(&comp, hwnd)?;
+        menu::init(&comp, hwnd)?;
         let stroke = gfx::round_stroke(&d2d);
         let mut cpu = Cpu::default();
         cpu.sample();
+        let comp_ref = &comp;
+        let island_init = island::Island::new(comp_ref, hwnd)?;
         let mut dock = Self {
             hwnd,
             own_pid,
-            pinned: apps::pinned_from_windows_taskbar(),
+            pinned: crate::config::load_pins(),
             windows: Vec::new(),
             items: Vec::new(),
             icons: IconCache::new()?,
@@ -138,20 +243,43 @@ impl Dock {
             glass,
             bitmaps: HashMap::new(),
             tip,
+            panel,
+            names: HashMap::new(),
+            menu_target: None,
+            menu_windows: Vec::new(),
             hover: None,
             pressed: None,
             foreground: HWND::default(),
+            cursor_x: 0.0,
+            inside: false,
+            mag: 0.0,
+            full_region: true,
             hidden: false,
             visible_frac: 1.0,
             last_tick: Instant::now(),
             scale_dpi: 1.0,
+            win_size: (0, 0),
             cpu,
             cpu_pct: 0.0,
             ram: sysinfo::ram(),
             clock: sysinfo::clock(),
             claude_shared,
             claude: None,
-            shaped: (0, 0),
+            media_shared,
+            media: None,
+            media_bmp: None,
+            tray: Vec::new(),
+            tray_bmps: HashMap::new(),
+            panel_kind: None,
+            hits: Vec::new(),
+            panel_hover: None,
+            volume: None,
+            vol_drag: false,
+            devices: Vec::new(),
+            island: island_init,
+            order: crate::config::load_order(),
+            drag: None,
+            slide: HashMap::new(),
         };
         dock.refresh_windows();
         unsafe {
@@ -205,6 +333,10 @@ impl Dock {
         self.cpu_pct = cpu;
         self.ram = ram;
         self.clock = clock;
+        tray::keep_on_top();
+        if tray::prune() {
+            self.tray_updated();
+        }
         if changed {
             self.invalidate();
         }
@@ -213,11 +345,54 @@ impl Dock {
     pub fn claude_updated(&mut self) {
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
         self.invalidate();
+        self.island_data_changed();
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Claude) {
+            self.draw_panel();
+        }
+    }
+
+    pub fn media_updated(&mut self) {
+        let m = self.media_shared.lock().ok().and_then(|g| g.clone());
+        let changed_presence = m.is_some() != self.media.is_some();
+        self.media = m;
+        if changed_presence {
+            self.rebuild_items();
+        }
+        self.invalidate();
+        self.island_data_changed();
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
+            self.draw_panel();
+        }
+    }
+
+    /// Cada segundo, con el panel de música abierto: avanza la barra de progreso.
+    pub fn media_tick(&mut self) {
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
+            self.draw_panel();
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
+            }
+        }
+    }
+
+    pub fn tray_updated(&mut self) {
+        let icons = tray::icons();
+        let changed_presence = icons.is_empty() != self.tray.is_empty();
+        let gens: Vec<u64> = icons.iter().map(|i| i.icon_gen).collect();
+        self.tray_bmps.retain(|g, _| gens.contains(g));
+        self.tray = icons;
+        if changed_presence {
+            self.rebuild_items();
+        }
+        self.invalidate();
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Tray) {
+            self.resize_panel();
+            self.draw_panel();
+        }
     }
 
     fn rebuild_items(&mut self) {
-        let old_scales: HashMap<String, f32> =
-            self.items.iter().map(|i| (i.icon_source.clone(), i.scale)).collect();
         let mut items: Vec<Item> = self
             .pinned
             .iter()
@@ -228,7 +403,6 @@ impl Dock {
                 windows: Vec::new(),
                 icon_source: p.icon_source.clone(),
                 name: p.name.clone(),
-                scale: 1.0,
             })
             .collect();
         for w in &self.windows {
@@ -245,12 +419,17 @@ impl Dock {
                 AppKey::Aumid(a) => format!("shell:AppsFolder\\{a}"),
                 AppKey::Exe(_) => w.exe.clone().unwrap_or_default(),
             };
-            let name = w
+            let fallback = w
                 .exe
                 .as_deref()
                 .and_then(|e| std::path::Path::new(e).file_stem())
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            let name = self
+                .names
+                .entry(icon_source.clone())
+                .or_insert_with(|| apps::display_name(&icon_source).unwrap_or(fallback))
+                .clone();
             items.push(Item {
                 kind: Kind::App,
                 pinned: None,
@@ -258,17 +437,18 @@ impl Dock {
                 windows: vec![w.hwnd],
                 icon_source,
                 name,
-                scale: 1.0,
             });
         }
+        // Orden elegido arrastrando; lo que no tiene sitio guardado va al final.
+        let order = &self.order;
+        items.sort_by_key(|it| order.iter().position(|k| *k == item_key(it)).unwrap_or(usize::MAX));
+        // La música vive en la Dynamic Island.
         items.push(Item::widget(Kind::Claude));
         items.push(Item::widget(Kind::System));
-        items.push(Item::widget(Kind::Clock));
-        for it in &mut items {
-            if let Some(s) = old_scales.get(&it.icon_source) {
-                it.scale = *s;
-            }
+        if !self.tray.is_empty() {
+            items.push(Item::widget(Kind::Tray));
         }
+        items.push(Item::widget(Kind::Clock));
         self.items = items;
         if self.hover.is_some_and(|h| h >= self.items.len()) {
             self.hover = None;
@@ -290,22 +470,57 @@ impl Dock {
         self.scale_dpi
     }
 
-    /// Centro X lógico del elemento `i`.
-    fn center_x(&self, i: usize) -> f32 {
+    /// Centro X del elemento `i` en reposo, relativo a la cápsula en reposo.
+    fn base_center(&self, i: usize) -> f32 {
         let sep = if i >= self.app_count() && self.app_count() > 0 { SEP } else { 0.0 };
         PAD_X + ICON / 2.0 + i as f32 * (ICON + GAP) + sep
     }
 
-    fn width_logical(&self) -> f32 {
+    fn base_width(&self) -> f32 {
         let n = self.items.len().max(1);
-        self.center_x(n - 1) + ICON / 2.0 + PAD_X
+        self.base_center(n - 1) + ICON / 2.0 + PAD_X
     }
 
-    fn size_px(&mut self) -> (i32, i32) {
-        let s = self.dpi();
-        let w = self.width_logical();
-        let h = PAD_Y * 2.0 + ICON;
-        ((w * s).round() as i32, (h * s).round() as i32)
+    /// Disposición actual teniendo en cuenta la magnificación.
+    fn frame(&self) -> Frame {
+        let x0 = EXTRA_W / 2.0;
+        let n = self.items.len();
+        let mut scales = vec![1.0f32; n];
+        if self.mag > 0.001 {
+            for (i, sc) in scales.iter_mut().enumerate() {
+                let d = (self.cursor_x - (x0 + self.base_center(i))).abs();
+                let f = (1.0 - d / MAG_RANGE).max(0.0);
+                // Caída suave tipo campana (seno al cuadrado).
+                let bell = (f * std::f32::consts::FRAC_PI_2).sin().powi(2);
+                *sc = 1.0 + (MAG_MAX - 1.0) * self.mag * bell;
+            }
+        }
+        let extras: Vec<f32> = scales.iter().map(|s| ICON * (s - 1.0)).collect();
+        let total: f32 = extras.iter().sum::<f32>().min(EXTRA_W);
+        let mut acc = 0.0;
+        let mut centers: Vec<f32> = (0..n)
+            .map(|i| {
+                let c = x0 + self.base_center(i) - total / 2.0 + acc + extras[i] / 2.0;
+                acc += extras[i];
+                c
+            })
+            .collect();
+        // Reordenar: el icono arrastrado sigue al ratón y los demás se deslizan a su hueco.
+        if !self.slide.is_empty() || self.drag.as_ref().is_some_and(|d| d.active) {
+            let apps = self.app_count();
+            for (i, c) in centers.iter_mut().enumerate().take(apps) {
+                let key = item_key(&self.items[i]);
+                match &self.drag {
+                    Some(d) if d.active && d.key == key => {
+                        let lo = x0 + self.base_center(0);
+                        let hi = x0 + self.base_center(apps.saturating_sub(1));
+                        *c = (d.x - d.grab).clamp(lo - 8.0, hi + 8.0);
+                    }
+                    _ => *c += self.slide.get(&key).copied().unwrap_or(0.0),
+                }
+            }
+        }
+        Frame { centers, scales, cap_left: x0 - total / 2.0, cap_w: self.base_width() + total }
     }
 
     fn monitor_rect(&self) -> RECT {
@@ -317,48 +532,92 @@ impl Dock {
         }
     }
 
-    /// Rectángulo del dock totalmente visible (coordenadas de pantalla).
-    pub fn shown_rect(&mut self) -> RECT {
-        let (w, h) = self.size_px();
+    /// Cápsula en reposo y totalmente visible, en coordenadas de pantalla.
+    pub fn capsule_rect(&mut self) -> RECT {
+        let s = self.dpi();
+        let w = (self.base_width() * s).round() as i32;
+        let h = (CAP_H * s).round() as i32;
         let m = self.monitor_rect();
-        let s = self.scale_dpi;
         let x = m.left + ((m.right - m.left) - w) / 2;
         let y = m.bottom - h - (MARGIN_BOTTOM * s).round() as i32;
         RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
 
     pub fn layout(&mut self) {
-        let r = self.shown_rect();
-        let h = r.bottom - r.top;
-        let hidden_offset = h + (MARGIN_BOTTOM * self.scale_dpi).round() as i32 + 2;
-        let y = r.top + ((1.0 - self.visible_frac) * hidden_offset as f32).round() as i32;
+        let cap = self.capsule_rect();
+        let s = self.scale_dpi;
+        let side = (EXTRA_W / 2.0 * s).round() as i32;
+        let head = (HEAD * s).round() as i32;
+        let w = cap.right - cap.left + side * 2;
+        let h = cap.bottom - cap.top + head;
+        let hidden_offset = h + (MARGIN_BOTTOM * s).round() as i32 + 2;
+        let y = cap.top - head + ((1.0 - self.visible_frac) * hidden_offset as f32).round() as i32;
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, y, r.right - r.left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), cap.left - side, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        let w = r.right - r.left;
-        if (w, h) != self.shaped {
-            self.shaped = (w, h);
-            let _ = self.glass.resize(w, h, self.radius_px() as f32);
+        if (w, h) != self.win_size {
+            self.win_size = (w, h);
+            let _ = self.glass.resize(w, h, RADIUS * s);
+            self.full_region = true; // fuerza a recalcular la región
         }
+        self.sync_region();
         self.invalidate();
+        if self.island.win_size_dirty(self.scale_dpi) {
+            self.island_layout();
+        }
     }
 
-    /// Radio de las esquinas de la cápsula, en píxeles.
-    fn radius_px(&self) -> i32 {
-        ((PAD_Y * 2.0 + ICON) * 0.32 * self.scale_dpi).round() as i32
+    /// En reposo la ventana se recorta a la cápsula; con el ratón encima ocupa todo su hueco.
+    fn sync_region(&mut self) {
+        let want_full = self.mag > 0.001 || self.inside;
+        if want_full == self.full_region && want_full {
+            return;
+        }
+        if !want_full && !self.full_region {
+            return;
+        }
+        self.full_region = want_full;
+        unsafe {
+            if want_full {
+                SetWindowRgn(self.hwnd, None, false);
+            } else {
+                let s = self.scale_dpi;
+                let l = (EXTRA_W / 2.0 * s).round() as i32;
+                let t = (HEAD * s).round() as i32;
+                let rgn = CreateRectRgn(l, t, self.win_size.0 - l, self.win_size.1);
+                SetWindowRgn(self.hwnd, Some(rgn), false);
+            }
+        }
     }
 
+    /// Elemento bajo una X de ventana (píxeles), según las posiciones en reposo.
     pub fn hit_test(&self, x: i32) -> Option<usize> {
-        let fx = x as f32 / self.scale_dpi;
-        (0..self.items.len()).find(|&i| (fx - self.center_x(i)).abs() <= (ICON + GAP) / 2.0)
+        let fx = x as f32 / self.scale_dpi - EXTRA_W / 2.0;
+        (0..self.items.len()).find(|&i| (fx - self.base_center(i)).abs() <= (ICON + GAP) / 2.0)
     }
 
     // -----------------------------------------------------------------------------------------
     // Ratón y textos emergentes
     // -----------------------------------------------------------------------------------------
 
-    pub fn mouse_move(&mut self, x: i32) {
-        let h = self.hit_test(x);
+    pub fn mouse_move(&mut self, x: i32, y: i32, lbutton: bool) {
+        let s = self.scale_dpi;
+        let (lx, ly) = (x as f32 / s, y as f32 / s);
+        if self.drag_move(x, lx, lbutton) {
+            return;
+        }
+        let fr = self.frame();
+        // Dentro si está sobre la cápsula o sobre la parte de los iconos que sobresale.
+        let inside = lx >= fr.cap_left && lx <= fr.cap_left + fr.cap_w && ly >= HEAD * (1.0 - self.mag);
+        if inside {
+            self.cursor_x = lx;
+        }
+        if inside != self.inside {
+            self.inside = inside;
+            self.sync_region();
+            self.start_anim();
+        }
+        let h = if inside { self.hit_test(x) } else { None };
         if h != self.hover {
             self.hover = h;
             self.tip.hide();
@@ -369,8 +628,8 @@ impl Dock {
                     let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
                 }
             }
-            self.start_anim();
         }
+        self.invalidate();
     }
 
     pub fn mouse_leave(&mut self) {
@@ -378,22 +637,126 @@ impl Dock {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
         }
-        if self.hover.is_some() || self.pressed.is_some() {
-            self.hover = None;
-            self.pressed = None;
+        if self.drag.as_ref().is_some_and(|d| d.active) {
+            return;
+        }
+        self.hover = None;
+        self.pressed = None;
+        self.drag = None;
+        if self.inside {
+            self.inside = false;
             self.start_anim();
         }
     }
 
     pub fn mouse_down(&mut self, x: i32) {
         self.tip.hide();
-        self.pressed = self.hit_test(x);
+        self.pressed = if self.inside { self.hit_test(x) } else { None };
+        if let Some(i) = self.pressed.filter(|&i| self.items[i].kind == Kind::App) {
+            let lx = x as f32 / self.scale_dpi;
+            let center = self.frame().centers[i];
+            self.drag = Some(Drag { key: item_key(&self.items[i]), start_x: x, active: false, x: lx, grab: lx - center });
+        }
+        self.invalidate();
+    }
+
+    /// Arrastre para reordenar. Devuelve `true` si el movimiento era parte de un arrastre.
+    fn drag_move(&mut self, x: i32, lx: f32, lbutton: bool) -> bool {
+        let Some(d) = self.drag.as_mut() else { return false };
+        if !lbutton {
+            if d.active {
+                self.drag_end();
+            } else {
+                self.drag = None;
+            }
+            return false;
+        }
+        if !d.active {
+            if (x - d.start_x).abs() < (6.0 * self.scale_dpi) as i32 {
+                return false;
+            }
+            d.active = true;
+            self.pressed = None;
+            self.tip.hide();
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
+                SetCapture(self.hwnd);
+            }
+        }
+        d.x = lx;
+        let (key, grab) = (d.key.clone(), d.grab);
+        self.cursor_x = lx;
+        self.inside = true;
+        let apps = self.app_count();
+        let Some(from) = self.items.iter().take(apps).position(|it| item_key(it) == key) else {
+            self.drag = None;
+            return true;
+        };
+        // Hueco más cercano al centro del icono arrastrado.
+        let x0 = EXTRA_W / 2.0;
+        let want = lx - grab;
+        let to = (0..apps)
+            .min_by(|&a, &b| {
+                let da = (x0 + self.base_center(a) - want).abs();
+                let db = (x0 + self.base_center(b) - want).abs();
+                da.total_cmp(&db)
+            })
+            .unwrap_or(from);
+        if to != from {
+            let step = ICON + GAP;
+            let it = self.items.remove(from);
+            self.items.insert(to, it);
+            // Los que se apartan arrancan desde donde estaban y se deslizan a su sitio nuevo.
+            let (a, b, dir) = if to > from { (from, to, step) } else { (to + 1, from + 1, -step) };
+            for i in a..b {
+                let k = item_key(&self.items[i]);
+                *self.slide.entry(k).or_insert(0.0) += dir;
+            }
+            self.order = self.items.iter().take(apps).map(item_key).collect();
+            self.hover = Some(to);
+        }
         self.start_anim();
+        self.invalidate();
+        true
+    }
+
+    fn drag_end(&mut self) {
+        if let Some(d) = self.drag.take() {
+            if d.active {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let apps = self.app_count();
+                self.order = self.items.iter().take(apps).map(item_key).collect();
+                crate::config::save_order(&self.order);
+                // El icono soltado vuelve suavemente a su hueco.
+                if let Some(i) = self.items.iter().position(|it| item_key(it) == d.key) {
+                    let x0 = EXTRA_W / 2.0;
+                    let off = (d.x - d.grab) - (x0 + self.base_center(i));
+                    self.slide.insert(d.key, off);
+                }
+                self.start_anim();
+            }
+        }
+        self.invalidate();
+    }
+
+    /// Windows quitó la captura del ratón (Esc, cambio de ventana...): soltar donde esté.
+    pub fn capture_lost(&mut self) {
+        if self.drag.as_ref().is_some_and(|d| d.active) {
+            self.drag_end();
+        }
     }
 
     pub fn mouse_up(&mut self, x: i32) {
+        if self.drag.as_ref().is_some_and(|d| d.active) {
+            self.pressed = None;
+            self.drag_end();
+            return;
+        }
+        self.drag = None;
         let was = self.pressed.take();
-        self.start_anim();
+        self.invalidate();
         let Some(i) = self.hit_test(x).filter(|i| Some(*i) == was) else { return };
         self.activate(i);
     }
@@ -412,6 +775,18 @@ impl Dock {
                 }
                 format!("{d}\n{}", self.clock.hm)
             }
+            Kind::Media => match &self.media {
+                Some(m) => {
+                    let state = if m.playing { "Sonando" } else { "En pausa" };
+                    let who = if m.artist.is_empty() { m.source_name() } else { m.artist.clone() };
+                    format!("{}\n{who}  ·  {state}", m.title)
+                }
+                None => String::new(),
+            },
+            Kind::Tray => {
+                let n = self.tray.len();
+                format!("Bandeja del sistema · {n} {}", if n == 1 { "icono" } else { "iconos" })
+            }
             Kind::System => format!(
                 "CPU: {:.0} %\nRAM: {:.1} GB de {:.0} GB ({:.0} %)",
                 self.cpu_pct, self.ram.used_gb, self.ram.total_gb, self.ram.pct
@@ -419,24 +794,21 @@ impl Dock {
             Kind::Claude => match &self.claude {
                 None => "Claude: cargando…".into(),
                 Some(u) => {
-                    let mut l = vec!["Claude Code".to_string()];
+                    let mut l = Vec::new();
                     if let Some(s) = &u.session {
-                        l.push(format!("Sesión (5 h): {} % · queda {} % · reinicia {}", s.pct, 100u32.saturating_sub(s.pct), s.resets));
+                        l.push(format!("Sesión  {} %  ·  reinicia {}", s.pct, s.resets));
+                        if let Some(t) = &s.eta {
+                            l.push(format!("   llegas al 100 % a las {t}"));
+                        }
                     }
                     if let Some(w) = &u.week {
-                        l.push(format!("Semana: {} % · queda {} % · reinicia {}", w.pct, 100u32.saturating_sub(w.pct), w.resets));
+                        l.push(format!("Semana  {} %  ·  reinicia {}", w.pct, w.resets));
+                        if let Some(t) = &w.eta {
+                            l.push(format!("   llegas al 100 % el {t}"));
+                        }
                     }
-                    if u.session.is_none() && u.week.is_none() {
+                    if l.is_empty() {
                         l.push(format!("Límites no disponibles: {}", u.error.clone().unwrap_or_default()));
-                    }
-                    l.push(format!(
-                        "Hoy: {} tokens · {} respuestas",
-                        claude::fmt_tokens(u.today_tokens),
-                        u.today_msgs
-                    ));
-                    l.push(format!("7 días: {} tokens", claude::fmt_tokens(u.week_tokens)));
-                    if let Some(p) = &u.plan {
-                        l.push(format!("Plan {p}"));
                     }
                     l.join("\n")
                 }
@@ -449,6 +821,9 @@ impl Dock {
             let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
         }
         let Some(i) = self.hover else { return };
+        if self.panel.visible() {
+            return; // con el panel abierto el texto emergente estorba
+        }
         let text = self.tooltip_text(i);
         if text.is_empty() {
             return;
@@ -458,14 +833,18 @@ impl Dock {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
         let s = self.scale_dpi;
-        let cx = wr.left + (self.center_x(i) * s).round() as i32;
-        let bottom = wr.top - (8.0 * s) as i32;
+        let fr = self.frame();
+        let cx = wr.left + (fr.centers[i] * s).round() as i32;
+        let icon_top = HEAD + PAD_Y - (fr.scales[i] - 1.0) * ICON;
+        let bottom = wr.top + ((icon_top - 8.0) * s).round() as i32;
         self.tip.show(&self.comp, &mut self.text, &text, cx, bottom, s);
     }
 
     fn activate(&mut self, i: usize) {
         match self.items[i].kind {
-            Kind::Claude => return apps::launch("https://claude.ai/settings/usage"),
+            Kind::Claude => return self.open_panel(PanelKind::Claude, i),
+            Kind::Media => return self.open_panel(PanelKind::Media, i),
+            Kind::Tray => return self.open_panel(PanelKind::Tray, i),
             Kind::System => return apps::launch("taskmgr.exe"),
             Kind::Clock => return apps::launch("ms-actioncenter:"),
             Kind::App => {}
@@ -512,10 +891,11 @@ impl Dock {
         unsafe {
             let _ = GetCursorPos(&mut cursor);
         }
-        let dock = self.shown_rect();
+        let dock = self.capsule_rect();
         let mon = self.monitor_rect();
+        let head = (HEAD * self.scale_dpi) as i32;
         let cursor_near = cursor.y >= mon.bottom - 3
-            || (cursor.y >= dock.top && cursor.x >= dock.left && cursor.x <= dock.right && !self.hidden);
+            || (cursor.y >= dock.top - head && cursor.x >= dock.left && cursor.x <= dock.right && !self.hidden);
         let mut r = RECT::default();
         let got = unsafe { GetWindowRect(fg, &mut r).is_ok() };
         let tracked = self.windows.iter().any(|w| w.hwnd == fg) && unsafe { !IsIconic(fg).as_bool() };
@@ -525,7 +905,6 @@ impl Dock {
             && r.right > dock.left
             && r.top < dock.bottom
             && r.bottom > dock.top;
-        // Pantalla completa (juegos, vídeos): esconder siempre.
         // Una ventana maximizada normal tiene borde redimensionable; un juego o vídeo a pantalla
         // completa no, y además cubre el monitor entero.
         let resizable = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
@@ -536,6 +915,9 @@ impl Dock {
             && r.top <= mon.top
             && r.right >= mon.right
             && r.bottom >= mon.bottom;
+        let maximized = tracked && got && !fullscreen && r.top <= mon.top && r.left <= mon.left && r.right >= mon.right;
+        self.island_context(fullscreen, maximized);
+        self.island_poll(cursor);
         let want_hidden = fullscreen || (overlapped && !cursor_near);
         if want_hidden != self.hidden {
             self.hidden = want_hidden;
@@ -572,24 +954,25 @@ impl Dock {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
-        let k = 1.0 - (-dt * 16.0).exp();
         let mut moving = false;
-        let hover = self.hover;
-        let pressed = self.pressed;
-        for (i, it) in self.items.iter_mut().enumerate() {
-            let target = match hover {
-                Some(h) if h == i && pressed == Some(i) => 1.05,
-                Some(h) if h == i => HOVER_SCALE,
-                Some(h) if h.abs_diff(i) == 1 => NEIGHBOR_SCALE,
-                _ => 1.0,
-            };
-            it.scale += (target - it.scale) * k;
-            if (target - it.scale).abs() > 0.002 {
-                moving = true;
-            } else {
-                it.scale = target;
+
+        if !self.slide.is_empty() {
+            let k = (-dt * 16.0).exp();
+            for v in self.slide.values_mut() {
+                *v *= k;
             }
+            self.slide.retain(|_, v| v.abs() > 0.25);
+            moving = true;
         }
+
+        let target_mag = if self.inside { 1.0 } else { 0.0 };
+        self.mag += (target_mag - self.mag) * (1.0 - (-dt * 18.0).exp());
+        if (target_mag - self.mag).abs() < 0.004 {
+            self.mag = target_mag;
+        } else {
+            moving = true;
+        }
+
         let target_vis = if self.hidden { 0.0 } else { 1.0 };
         let before = self.visible_frac;
         self.visible_frac += (target_vis - self.visible_frac) * (1.0 - (-dt * 14.0).exp());
@@ -601,6 +984,7 @@ impl Dock {
         if (before - self.visible_frac).abs() > f32::EPSILON {
             self.layout();
         }
+        self.sync_region();
         self.invalidate();
         if !moving {
             unsafe {
@@ -644,66 +1028,92 @@ impl Dock {
         if sw <= 1 || sh <= 1 {
             return Ok(());
         }
+        let s = self.scale_dpi;
+        let fr = self.frame();
+        let cap_x = (fr.cap_left * s).round();
+        let cap_y = (HEAD * s).round();
+        let cap_w = (fr.cap_w * s).round();
+        let cap_h = sh as f32 - cap_y;
+        self.glass.set_capsule(cap_x, cap_y, cap_w, cap_h, RADIUS * s)?;
+
         let dc = self.glass.begin()?;
         let rt: ID2D1RenderTarget = dc.cast()?;
-        let s = self.scale_dpi;
-        let icon_px = (ICON * s * HOVER_SCALE).ceil() as i32;
-        let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: sw as f32, height: sh as f32 };
+        // Se pide el icono a 128 px y Direct2D lo reduce con filtro cúbico: nítido a cualquier escala.
         let bitmaps: Vec<Option<ID2D1Bitmap>> = (0..self.items.len())
             .map(|i| {
                 if self.items[i].kind == Kind::App {
                     let src = self.items[i].icon_source.clone();
-                    self.bitmap(&rt, &src, icon_px)
+                    self.bitmap(&rt, &src, 128)
                 } else {
                     None
                 }
             })
             .collect();
         unsafe {
-            // Fondo transparente: debajo está el desenfoque de composición.
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None)?;
-            gfx::liquid_glass(&rt, size.width, size.height, self.radius_px() as f32, s);
 
-            // Separador apps | widgets.
+            // Cuerpo de cristal, desplazado a la posición de la cápsula.
+            let mut base = Matrix3x2::default();
+            rt.GetTransform(&mut base);
+            let mut shifted = base;
+            shifted.M31 += cap_x;
+            shifted.M32 += cap_y;
+            rt.SetTransform(&shifted);
+            gfx::liquid_glass(&rt, cap_w, cap_h, RADIUS * s, s);
+            rt.SetTransform(&base);
+
+            let icon_bottom = (HEAD + PAD_Y + ICON) * s;
             let apps_n = self.app_count();
+
+            // Separador apps | widgets, centrado en el hueco entre ambos grupos.
             if apps_n > 0 && apps_n < self.items.len() {
-                let x = (self.center_x(apps_n - 1) + ICON / 2.0 + (GAP + SEP) / 2.0) * s;
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.18));
+                let right_of_apps = fr.centers[apps_n - 1] + ICON * fr.scales[apps_n - 1] / 2.0;
+                let left_of_widgets = fr.centers[apps_n] - ICON * fr.scales[apps_n] / 2.0;
+                let x = ((right_of_apps + left_of_widgets) / 2.0 * s).round() + 0.5;
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.20));
                 rt.DrawLine(
-                    Vector2 { X: x, Y: (PAD_Y + 8.0) * s },
-                    Vector2 { X: x, Y: (PAD_Y + ICON - 8.0) * s },
+                    Vector2 { X: x, Y: (HEAD + PAD_Y + 4.0) * s },
+                    Vector2 { X: x, Y: (HEAD + PAD_Y + ICON - 4.0) * s },
                     &brush,
-                    1.0 * s,
+                    1.0,
                     None,
                 );
             }
 
-            let base_bottom = (PAD_Y + ICON) * s;
-            for i in 0..self.items.len() {
-                let it = &self.items[i];
-                let cx = self.center_x(i) * s;
-                let px = ICON * s * it.scale;
-                let lift = (it.scale - 1.0) * 3.0 * s;
-                let rect = D2D_RECT_F {
-                    left: cx - px / 2.0,
-                    top: base_bottom - px - lift,
-                    right: cx + px / 2.0,
-                    bottom: base_bottom - lift,
-                };
-                match it.kind {
+            // El icono arrastrado se dibuja el último, por encima de los demás.
+            let dragged = self
+                .drag
+                .as_ref()
+                .filter(|d| d.active)
+                .and_then(|d| self.items.iter().position(|it| it.kind == Kind::App && item_key(it) == d.key));
+            let mut seq: Vec<usize> = (0..self.items.len()).filter(|i| Some(*i) != dragged).collect();
+            seq.extend(dragged);
+            for i in seq {
+                let kind = self.items[i].kind;
+                let pressed = if self.pressed == Some(i) { 0.92 } else { 1.0 };
+                let k = fr.scales[i] * pressed;
+                let cx = fr.centers[i] * s;
+                let px = ICON * s * k;
+                // Los elementos crecen hacia arriba desde su base, como en macOS.
+                let bottom = icon_bottom - ICON * s * fr.scales[i] * (1.0 - pressed) / 2.0;
+                let rect = D2D_RECT_F { left: cx - px / 2.0, top: bottom - px, right: cx + px / 2.0, bottom };
+                match kind {
                     Kind::App => {
+                        let r = if self.mag < 0.001 { snap(rect) } else { rect };
                         if let Some(b) = &bitmaps[i] {
-                            rt.DrawBitmap(b, Some(&rect), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                            dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                         } else {
                             brush.SetColor(&color(1.0, 1.0, 1.0, 0.25));
-                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
                         }
-                        self.draw_indicator(&rt, &brush, i, cx, size.height);
+                        self.draw_indicator(&rt, &brush, i, cx, sh as f32);
                     }
-                    Kind::Claude => self.draw_claude(&rt, &brush, rect, it.scale),
-                    Kind::System => self.draw_system(&rt, &brush, rect, it.scale),
-                    Kind::Clock => self.draw_clock(&rt, &brush, rect, it.scale),
+                    Kind::Claude => self.draw_claude(&rt, &brush, rect, k),
+                    Kind::System => self.draw_system(&rt, &brush, rect, k),
+                    Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
+                    Kind::Media => self.draw_media_tile(&dc, &brush, rect, k),
+                    Kind::Tray => self.draw_tray_tile(&dc, &brush, rect, k),
                 }
             }
         }
@@ -711,17 +1121,18 @@ impl Dock {
         Ok(())
     }
 
+    /// Punto bajo las apps abiertas y pastilla bajo la activa, centrados en el margen inferior.
     fn draw_indicator(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, i: usize, cx: f32, h: f32) {
         let it = &self.items[i];
         if it.windows.is_empty() {
             return;
         }
         let s = self.scale_dpi;
-        let y = h - 3.5 * s;
+        let y = h - (PAD_Y / 2.0) * s;
         unsafe {
             if it.windows.contains(&self.foreground) {
                 brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
-                let w = 7.0 * s;
+                let w = 5.0 * s;
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F { left: cx - w, top: y - 1.5 * s, right: cx + w, bottom: y + 1.5 * s },
@@ -731,9 +1142,9 @@ impl Dock {
                     brush,
                 );
             } else {
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.65));
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.60));
                 rt.FillEllipse(
-                    &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: y }, radiusX: 2.0 * s, radiusY: 2.0 * s },
+                    &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: y }, radiusX: 1.75 * s, radiusY: 1.75 * s },
                     brush,
                 );
             }
@@ -750,8 +1161,9 @@ impl Dock {
     fn draw_claude(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         let s = self.scale_dpi * k;
         let h = r.bottom - r.top;
-        let half_top = D2D_RECT_F { bottom: r.top + h * 0.52, ..r };
-        let half_bot = D2D_RECT_F { top: r.top + h * 0.48, ..r };
+        let wide = D2D_RECT_F { left: r.left - 5.0 * s, right: r.right + 5.0 * s, ..r };
+        let half_top = D2D_RECT_F { bottom: r.top + h * 0.53, ..wide };
+        let half_bot = D2D_RECT_F { top: r.top + h * 0.47, ..wide };
         let (sess, week) = match &self.claude {
             Some(u) => (u.session.as_ref().map(|l| l.pct), u.week.as_ref().map(|l| l.pct)),
             None => (None, None),
@@ -764,7 +1176,7 @@ impl Dock {
                 }
             }
             let t = val.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
-            self.text_in(rt, brush, &t, rect, 15.0 * s, 700);
+            self.text_in(rt, brush, &t, rect, 12.5 * s, 700);
         }
     }
 
@@ -772,9 +1184,9 @@ impl Dock {
     fn draw_system(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         let s = self.scale_dpi * k;
         let c = Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
-        let w = 3.6 * s;
-        let outer = (r.right - r.left) / 2.0 - w - 2.0 * s;
-        let inner = outer - w * 1.9;
+        let w = 3.0 * s;
+        let outer = (r.right - r.left) / 2.0 - w / 2.0 - 1.0 * s;
+        let inner = outer - w * 1.8;
         let track = color(1.0, 1.0, 1.0, 0.14);
         let fill = |p: f32| if p >= 85.0 { hex(0xFF6B6B, 1.0) } else { color(0.96, 0.96, 0.97, 0.95) };
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, outer, w, self.cpu_pct, track, fill(self.cpu_pct));
@@ -786,9 +1198,924 @@ impl Dock {
         let h = r.bottom - r.top;
         let hm = self.clock.hm.clone();
         let date = self.clock.short_date.clone();
+        let wide = D2D_RECT_F { left: r.left - 8.0 * s, right: r.right + 8.0 * s, ..r };
         unsafe { brush.SetColor(&color(0.97, 0.97, 0.98, 1.0)) };
-        self.text_in(rt, brush, &hm, D2D_RECT_F { left: r.left - 6.0 * s, right: r.right + 6.0 * s, bottom: r.top + h * 0.62, ..r }, 15.5 * s, 700);
+        self.text_in(rt, brush, &hm, D2D_RECT_F { bottom: r.top + h * 0.60, ..wide }, 13.0 * s, 700);
         unsafe { brush.SetColor(&color(0.97, 0.97, 0.98, 0.62)) };
-        self.text_in(rt, brush, &date, D2D_RECT_F { left: r.left - 6.0 * s, right: r.right + 6.0 * s, top: r.top + h * 0.55, ..r }, 11.0 * s, 600);
+        self.text_in(rt, brush, &date, D2D_RECT_F { top: r.top + h * 0.56, ..wide }, 9.5 * s, 600);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Panel de uso de Claude
+// ---------------------------------------------------------------------------------------------
+
+const PANEL_W: f32 = 312.0;
+const PANEL_PAD: f32 = 18.0;
+const PANEL_RADIUS: f32 = 20.0;
+
+impl Dock {
+    fn panel_height(&self) -> f32 {
+        let models = self.claude.as_ref().map(|u| u.models.len()).unwrap_or(0).max(1) as f32;
+        // cabecera + 2 límites + cifras + gráfica + modelos + pie
+        let u = self.claude.as_ref();
+        let week_rows = u.map(|u| u.scoped.len() + u.breakdown.len()).unwrap_or(0) as f32;
+        PANEL_PAD + 30.0 + 2.0 * 80.0 + 6.0 + 20.0 + week_rows * 20.0 + 14.0 + 54.0 + 16.0 + 86.0 + 14.0 + 20.0 + models * 20.0 + 14.0 + 18.0 + 16.0 + PANEL_PAD
+    }
+
+    fn panel_size(&mut self, kind: PanelKind) -> (f32, f32) {
+        match kind {
+            PanelKind::Claude => (PANEL_W, self.panel_height()),
+            PanelKind::Media => (MEDIA_W, MEDIA_H),
+            PanelKind::Tray => {
+                let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
+                let devs = if self.devices.len() > 1 { 22.0 + self.devices.len() as f32 * 30.0 + 10.0 } else { 0.0 };
+                (TRAY_W, PANEL_PAD + 24.0 + rows * TRAY_CELL + 24.0 + 12.0 + 32.0 + 14.0 + devs + 34.0 + PANEL_PAD)
+            }
+        }
+    }
+
+    fn open_panel(&mut self, kind: PanelKind, i: usize) {
+        if self.panel.visible() && self.panel_kind == Some(kind) {
+            self.panel.hide();
+            return;
+        }
+        // El clic que cierra el panel (al quitarle el foco) no debe volver a abrirlo.
+        if crate::panel::just_hidden() && self.panel_kind == Some(kind) {
+            return;
+        }
+        self.tip.hide();
+        self.panel_kind = Some(kind);
+        self.panel_hover = None;
+        self.vol_drag = false;
+        if kind == PanelKind::Tray {
+            self.volume = crate::audio::get();
+            self.devices = crate::audio::outputs();
+        }
+        let s = self.scale_dpi;
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let fr = self.frame();
+        let (pw, ph) = self.panel_size(kind);
+        let w = (pw * s).round() as i32;
+        let h = (ph * s).round() as i32;
+        let mon = self.monitor_rect();
+        let cx = wr.left + (fr.centers[i] * s).round() as i32;
+        let x = (cx - w / 2).clamp(mon.left + 8, mon.right - w - 8);
+        let y = wr.top + (HEAD * s) as i32 - h - (10.0 * s) as i32;
+        self.panel.show(x, y, w, h, PANEL_RADIUS * s);
+        self.draw_panel();
+        if kind == PanelKind::Media {
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_MEDIA, 1000, None);
+            }
+        }
+    }
+
+    /// Ajusta el alto del panel abierto (p. ej. si cambia el número de iconos de la bandeja).
+    fn resize_panel(&mut self) {
+        let Some(kind) = self.panel_kind else { return };
+        let s = self.scale_dpi;
+        let (pw, ph) = self.panel_size(kind);
+        let (w, h) = ((pw * s).round() as i32, (ph * s).round() as i32);
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.panel.hwnd, &mut r);
+        }
+        if r.bottom - r.top != h {
+            self.panel.show(r.left, r.bottom - h, w, h, PANEL_RADIUS * s);
+        }
+    }
+
+    fn draw_panel(&mut self) {
+        self.hits.clear();
+        match self.panel_kind {
+            Some(PanelKind::Claude) => self.draw_claude_panel(),
+            Some(PanelKind::Media) => self.draw_media_panel(),
+            Some(PanelKind::Tray) => self.draw_tray_panel(),
+            None => {}
+        }
+    }
+
+    fn label(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, t: &str, r: D2D_RECT_F, size: f32, weight: i32, align: DWRITE_TEXT_ALIGNMENT, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+        unsafe { brush.SetColor(&c) };
+        if let Some(fmt) = self.text.format(size * self.scale_dpi, weight, align) {
+            self.text.draw(rt, &fmt, t, r, brush);
+        }
+    }
+
+    fn draw_claude_panel(&mut self) {
+        let (pw, ph) = self.panel.glass.size();
+        let Ok(dc) = self.panel.glass.begin() else { return };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi;
+        let usage = self.claude.clone().unwrap_or_default();
+        let fg = color(0.97, 0.97, 0.98, 1.0);
+        let muted = color(0.97, 0.97, 0.98, 0.55);
+        let faint = color(1.0, 1.0, 1.0, 0.10);
+        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        let row = |y: f32, h: f32| D2D_RECT_F { left: l, top: y * s, right: r, bottom: (y + h) * s };
+        unsafe {
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
+            let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
+            let mut y = PANEL_PAD;
+
+            // Cabecera
+            self.label(&rt, &brush, "Claude", row(y, 22.0), 16.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let head_right = match &usage.plan {
+                Some(p) => format!("Plan {p}  ·  {}", usage.updated),
+                None => usage.updated.clone(),
+            };
+            self.label(&rt, &brush, &head_right, row(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            y += 30.0;
+
+            // Límites
+            for (name, lim) in [("Sesión · 5 h", &usage.session), ("Semana", &usage.week)] {
+                self.label(&rt, &brush, name, row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                match lim {
+                    Some(v) => {
+                        let c = level_color(v.pct as f32);
+                        self.label(&rt, &brush, &format!("reinicia {}", v.resets), row(y, 16.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+                        self.label(&rt, &brush, &format!("{} %", v.pct), row(y + 16.0, 28.0), 22.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, c);
+                        self.label(&rt, &brush, &format!("queda {} %", 100u32.saturating_sub(v.pct)), row(y + 22.0, 20.0), 12.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
+                        let track = D2D_RECT_F { left: l, top: (y + 48.0) * s, right: r, bottom: (y + 54.0) * s };
+                        brush.SetColor(&faint);
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
+                        let w = (r - l) * (v.pct.min(100) as f32 / 100.0);
+                        brush.SetColor(&c);
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: l + w.max(6.0 * s), ..track }, radiusX: 3.0 * s, radiusY: 3.0 * s },
+                            &brush,
+                        );
+                        let (txt, col) = match (&v.eta, v.projected) {
+                            (Some(t), _) => (format!("Al ritmo actual llegas al 100 % el {t}"), hex(0xFF8A80, 1.0)),
+                            (None, Some(p)) => (format!("Al ritmo actual acabarás en torno al {p} %"), muted),
+                            _ => ("Aún sin datos para estimar el ritmo".to_string(), muted),
+                        };
+                        self.label(&rt, &brush, &txt, row(y + 58.0, 16.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, col);
+                    }
+                    None => {
+                        let why = usage.error.clone().unwrap_or_else(|| "cargando…".into());
+                        self.label(&rt, &brush, &format!("No disponible: {why}"), row(y + 18.0, 20.0), 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    }
+                }
+                y += 80.0;
+            }
+            y += 6.0;
+
+            // Detalle de la semana: por modelo y por producto.
+            self.label(&rt, &brush, "Esta semana", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            y += 20.0;
+            let mut week_rows: Vec<(String, u32)> = usage.scoped.iter().map(|(n, p)| (format!("Límite de {n}"), *p)).collect();
+            week_rows.extend(usage.breakdown.iter().cloned());
+            for (name, p) in &week_rows {
+                self.label(&rt, &brush, name, row(y, 18.0), 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.label(&rt, &brush, &format!("{p} %"), row(y, 18.0), 12.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
+                y += 20.0;
+            }
+            y += 14.0;
+
+            // Cifras
+            let gap = 8.0 * s;
+            let col_w = (r - l - gap * 2.0) / 3.0;
+            let stats = [
+                (claude::fmt_tokens(usage.today_tokens), "tokens hoy"),
+                (usage.today_msgs.to_string(), "respuestas hoy"),
+                (claude::fmt_tokens(usage.week_tokens), "tokens 7 días"),
+            ];
+            for (i, (val, name)) in stats.iter().enumerate() {
+                let x0 = l + (col_w + gap) * i as f32;
+                let cell = D2D_RECT_F { left: x0, top: y * s, right: x0 + col_w, bottom: (y + 54.0) * s };
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                self.label(&rt, &brush, val, D2D_RECT_F { top: (y + 6.0) * s, bottom: (y + 32.0) * s, ..cell }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
+                self.label(&rt, &brush, name, D2D_RECT_F { top: (y + 30.0) * s, bottom: (y + 48.0) * s, ..cell }, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+            }
+            y += 54.0 + 16.0;
+
+            // Gráfica de 7 días
+            self.label(&rt, &brush, "Últimos 7 días", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            let chart_top = y + 22.0;
+            let chart_h = 46.0;
+            let days = if usage.days.len() == 7 { usage.days.clone() } else { vec![0; 7] };
+            let max = days.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let letters = ["D", "L", "M", "X", "J", "V", "S"];
+            let slot = (r - l) / 7.0;
+            for (i, t) in days.iter().enumerate() {
+                let x0 = l + slot * i as f32 + 5.0 * s;
+                let x1 = l + slot * (i as f32 + 1.0) - 5.0 * s;
+                let bh = ((*t as f32 / max) * chart_h).max(3.0);
+                let bar = D2D_RECT_F { left: x0, top: (chart_top + chart_h - bh) * s, right: x1, bottom: (chart_top + chart_h) * s };
+                brush.SetColor(&if i == 6 { hex(0xE8825A, 1.0) } else { color(1.0, 1.0, 1.0, 0.22) });
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush);
+                let dow = (self.clock.dow as usize + 7 - (6 - i)) % 7;
+                let lr = D2D_RECT_F { left: x0 - 4.0 * s, top: (chart_top + chart_h + 3.0) * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
+                self.label(&rt, &brush, letters[dow], lr, 10.0, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+            }
+            y += 86.0 + 14.0;
+
+            // Modelos
+            self.label(&rt, &brush, "Modelos hoy", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            y += 20.0;
+            if usage.models.is_empty() {
+                self.label(&rt, &brush, "Sin actividad hoy", row(y, 18.0), 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                y += 20.0;
+            }
+            for (name, tok) in &usage.models {
+                self.label(&rt, &brush, name, row(y, 18.0), 12.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.label(&rt, &brush, &claude::fmt_tokens(*tok), row(y, 18.0), 12.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
+                y += 20.0;
+            }
+            y += 14.0;
+            let credits = usage.credits.clone().unwrap_or_else(|| "Créditos extra: sin datos".into());
+            self.label(&rt, &brush, &credits, row(y, 16.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            y += 18.0;
+            self.label(&rt, &brush, "Se actualiza cada minuto · consultar no gasta uso", row(y, 16.0), 10.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+        }
+        let _ = self.panel.glass.end();
+    }
+}
+// ---------------------------------------------------------------------------------------------
+// Música y bandeja: elementos del dock y paneles
+// ---------------------------------------------------------------------------------------------
+
+const MEDIA_W: f32 = 328.0;
+const MEDIA_H: f32 = 232.0;
+const TRAY_W: f32 = 296.0;
+const TRAY_COLS: usize = 6;
+const TRAY_CELL: f32 = 42.0;
+
+fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+/// Pinta una imagen recortada en rectángulo redondeado, cubriendo todo el hueco (como `cover` en CSS).
+fn fill_image(dc: &ID2D1DeviceContext, bmp: &ID2D1Bitmap, r: D2D_RECT_F, radius: f32, opacity: f32) {
+    unsafe {
+        let size = bmp.GetSize();
+        if size.width <= 0.0 || size.height <= 0.0 {
+            return;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let k = (w / size.width).max(h / size.height);
+        let tx = r.left + (w - size.width * k) / 2.0;
+        let ty = r.top + (h - size.height * k) / 2.0;
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        let Ok(brush) = dc.CreateBitmapBrush(bmp, Some(&props), None) else { return };
+        brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: tx, M32: ty });
+        brush.SetOpacity(opacity);
+        dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
+    }
+}
+
+impl Dock {
+    fn media_bitmap(&mut self, rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> {
+        let m = self.media.as_ref()?;
+        if let Some((id, b)) = &self.media_bmp {
+            if *id == m.thumb_id {
+                return b.clone();
+            }
+        }
+        let id = m.thumb_id;
+        let b = m
+            .thumb
+            .clone()
+            .and_then(|bytes| self.icons.decode(&bytes))
+            .and_then(|w| unsafe { rt.CreateBitmapFromWicBitmap(&w, None).ok() });
+        self.media_bmp = Some((id, b.clone()));
+        b
+    }
+
+    fn tray_bitmap(&mut self, rt: &ID2D1RenderTarget, icon: &TrayIcon) -> Option<ID2D1Bitmap> {
+        if let Some(b) = self.tray_bmps.get(&icon.icon_gen) {
+            return b.clone();
+        }
+        let b = self.icons.from_hicon(icon.icon).and_then(|w| unsafe { rt.CreateBitmapFromWicBitmap(&w, None).ok() });
+        self.tray_bmps.insert(icon.icon_gen, b.clone());
+        b
+    }
+
+    fn glyph(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, g: char, r: D2D_RECT_F, size: f32) {
+        if let Some(fmt) = self.text.icons(size) {
+            self.text.draw(rt, &fmt, &g.to_string(), r, brush);
+        }
+    }
+
+    fn fill_poly(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, pts: &[(f32, f32)]) {
+        unsafe {
+            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            sink.BeginFigure(Vector2 { X: pts[0].0, Y: pts[0].1 }, D2D1_FIGURE_BEGIN_FILLED);
+            let rest: Vec<Vector2> = pts[1..].iter().map(|p| Vector2 { X: p.0, Y: p.1 }).collect();
+            sink.AddLines(&rest);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+            rt.FillGeometry(&geo, brush, None);
+        }
+    }
+
+    /// Carátula de lo que suena; con un ecualizador pequeño si está sonando.
+    fn draw_media_tile(&mut self, dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi * k;
+        let playing = self.media.as_ref().is_some_and(|m| m.playing);
+        let opacity = if playing { 1.0 } else { 0.6 };
+        unsafe {
+            match self.media_bitmap(&rt) {
+                Some(b) => fill_image(dc, &b, r, 8.0 * s, opacity),
+                None => {
+                    brush.SetColor(&hex(0xE8825A, 0.9 * opacity));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 8.0 * s, radiusY: 8.0 * s }, brush);
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+                    self.glyph(&rt, brush, '\u{EC4F}', r, 16.0 * s);
+                }
+            }
+            // Insignia: ecualizador (sonando) o pausa.
+            let d = 13.0 * s;
+            let c = Vector2 { X: r.right - d / 2.0 + 2.0 * s, Y: r.bottom - d / 2.0 + 2.0 * s };
+            brush.SetColor(&color(0.08, 0.08, 0.10, 0.92));
+            rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: d / 2.0, radiusY: d / 2.0 }, brush);
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+            let bw = 1.6 * s;
+            if playing {
+                for (j, hgt) in [0.45f32, 0.85, 0.6].iter().enumerate() {
+                    let x = c.X + (j as f32 - 1.0) * 2.6 * s;
+                    let h = hgt * 7.0 * s;
+                    let bar = D2D_RECT_F { left: x - bw / 2.0, top: c.Y + 3.5 * s - h, right: x + bw / 2.0, bottom: c.Y + 3.5 * s };
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: bw / 2.0, radiusY: bw / 2.0 }, brush);
+                }
+            } else {
+                for dx in [-1.6f32, 1.6] {
+                    let x = c.X + dx * s;
+                    let bar = D2D_RECT_F { left: x - bw / 2.0, top: c.Y - 3.2 * s, right: x + bw / 2.0, bottom: c.Y + 3.2 * s };
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: bw / 2.0, radiusY: bw / 2.0 }, brush);
+                }
+            }
+        }
+    }
+
+    /// Bandeja: losa de cristal con los primeros iconos en una rejilla de 2×2.
+    fn draw_tray_tile(&mut self, dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi * k;
+        unsafe {
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
+        }
+        let icons: Vec<TrayIcon> = self.tray.iter().take(4).cloned().collect();
+        let w = r.right - r.left;
+        let (cells, sz): (Vec<(f32, f32)>, f32) = if icons.len() == 1 {
+            (vec![(0.5, 0.5)], w * 0.56)
+        } else {
+            (vec![(0.29, 0.29), (0.71, 0.29), (0.29, 0.71), (0.71, 0.71)], w * 0.34)
+        };
+        for (ic, (fx, fy)) in icons.iter().zip(cells) {
+            if let Some(b) = self.tray_bitmap(&rt, ic) {
+                let cx = r.left + w * fx;
+                let cy = r.top + (r.bottom - r.top) * fy;
+                let rr = D2D_RECT_F { left: cx - sz / 2.0, top: cy - sz / 2.0, right: cx + sz / 2.0, bottom: cy + sz / 2.0 };
+                unsafe { dc.DrawBitmap(&b, Some(&rr), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
+            }
+        }
+    }
+
+    fn hover_fill(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, h: Hit, r: D2D_RECT_F, radius: f32) {
+        if self.panel_hover == Some(h) {
+            unsafe {
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
+            }
+        }
+    }
+
+    fn draw_media_panel(&mut self) {
+        let (pw, ph) = self.panel.glass.size();
+        let Ok(dc) = self.panel.glass.begin() else { return };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi;
+        let fg = color(0.97, 0.97, 0.98, 1.0);
+        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let m = self.media.clone().unwrap_or_default();
+        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        unsafe {
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
+            let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
+            let top = PANEL_PAD * s;
+            let art = 88.0 * s;
+            let art_r = D2D_RECT_F { left: l, top, right: l + art, bottom: top + art };
+            match self.media_bitmap(&rt) {
+                Some(b) => fill_image(&dc, &b, art_r, 12.0 * s, 1.0),
+                None => {
+                    brush.SetColor(&hex(0xE8825A, 0.9));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: art_r, radiusX: 12.0 * s, radiusY: 12.0 * s }, &brush);
+                    brush.SetColor(&fg);
+                    self.glyph(&rt, &brush, '\u{EC4F}', art_r, 34.0 * s);
+                }
+            }
+            self.hits.push((art_r, Hit::MediaOpen));
+            // Textos a la derecha de la carátula.
+            let tx = l + art + 14.0 * s;
+            let line = |y: f32, h: f32| D2D_RECT_F { left: tx, top: top + y * s, right: r, bottom: top + (y + h) * s };
+            let app = m.source_name();
+            brush.SetColor(&hex(0x5FD68A, 1.0));
+            let state = if m.playing { format!("Sonando en {app}") } else { format!("En pausa · {app}") };
+            if let Some(f) = self.text.line(11.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                if !m.playing {
+                    brush.SetColor(&muted);
+                }
+                self.text.draw(&rt, &f, &state, line(6.0, 16.0), &brush);
+            }
+            brush.SetColor(&fg);
+            if let Some(f) = self.text.line(16.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                self.text.draw(&rt, &f, &m.title, line(26.0, 24.0), &brush);
+            }
+            brush.SetColor(&muted);
+            if let Some(f) = self.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                self.text.draw(&rt, &f, &m.artist, line(50.0, 18.0), &brush);
+                if !m.album.is_empty() && m.album != m.title {
+                    self.text.draw(&rt, &f, &m.album, line(68.0, 18.0), &brush);
+                }
+            }
+
+            // Progreso
+            let py = top + art + 18.0 * s;
+            let track = D2D_RECT_F { left: l, top: py, right: r, bottom: py + 4.0 * s };
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
+            let pos = m.position_now();
+            if m.duration > 0.0 {
+                let frac = (pos / m.duration).clamp(0.0, 1.0) as f32;
+                brush.SetColor(&fg);
+                let fill = D2D_RECT_F { right: l + (r - l) * frac.max(0.01), ..track };
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: fill, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
+                let times = D2D_RECT_F { left: l, top: py + 8.0 * s, right: r, bottom: py + 24.0 * s };
+                self.label(&rt, &brush, &media::fmt_time(pos), times, 10.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                self.label(&rt, &brush, &format!("-{}", media::fmt_time(m.duration - pos)), times, 10.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            }
+
+            // Controles
+            let cy = py + 52.0 * s;
+            let cx = (l + r) / 2.0;
+            let gap = 64.0 * s;
+            let btn = |c: f32, rad: f32| D2D_RECT_F { left: c - rad, top: cy - rad, right: c + rad, bottom: cy + rad };
+            for (h, c, rad) in [(Hit::MediaPrev, cx - gap, 20.0 * s), (Hit::MediaPlay, cx, 24.0 * s), (Hit::MediaNext, cx + gap, 20.0 * s)] {
+                let br = btn(c, rad);
+                self.hits.push((br, h));
+                if h == Hit::MediaPlay {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 1.0 } else { 0.92 }));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: c, Y: cy }, radiusX: rad, radiusY: rad }, &brush);
+                } else {
+                    self.hover_fill(&rt, &brush, h, br, rad);
+                }
+            }
+            let u = s;
+            // Play / pausa (oscuro sobre el círculo blanco)
+            brush.SetColor(&color(0.08, 0.08, 0.10, 1.0));
+            if m.playing {
+                for dx in [-4.5f32, 4.5] {
+                    let bar = D2D_RECT_F { left: cx + dx * u - 2.5 * u, top: cy - 8.0 * u, right: cx + dx * u + 2.5 * u, bottom: cy + 8.0 * u };
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 1.5 * u, radiusY: 1.5 * u }, &brush);
+                }
+            } else {
+                self.fill_poly(&rt, &brush, &[(cx - 5.5 * u, cy - 9.0 * u), (cx + 9.0 * u, cy), (cx - 5.5 * u, cy + 9.0 * u)]);
+            }
+            brush.SetColor(&fg);
+            // Siguiente: ▶▶|
+            let nx = cx + gap;
+            self.fill_poly(&rt, &brush, &[(nx - 9.0 * u, cy - 7.0 * u), (nx + 1.0 * u, cy), (nx - 9.0 * u, cy + 7.0 * u)]);
+            self.fill_poly(&rt, &brush, &[(nx - 1.0 * u, cy - 7.0 * u), (nx + 9.0 * u, cy), (nx - 1.0 * u, cy + 7.0 * u)]);
+            // Anterior: |◀◀
+            let px = cx - gap;
+            self.fill_poly(&rt, &brush, &[(px + 9.0 * u, cy - 7.0 * u), (px - 1.0 * u, cy), (px + 9.0 * u, cy + 7.0 * u)]);
+            self.fill_poly(&rt, &brush, &[(px + 1.0 * u, cy - 7.0 * u), (px - 9.0 * u, cy), (px + 1.0 * u, cy + 7.0 * u)]);
+        }
+        let _ = self.panel.glass.end();
+    }
+
+    fn draw_tray_panel(&mut self) {
+        let (pw, ph) = self.panel.glass.size();
+        let Ok(dc) = self.panel.glass.begin() else { return };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi;
+        let fg = color(0.97, 0.97, 0.98, 1.0);
+        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        let icons = self.tray.clone();
+        unsafe {
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
+            let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
+            let mut y = PANEL_PAD * s;
+            self.label(&rt, &brush, "Bandeja del sistema", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 20.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            y += 24.0 * s;
+
+            // Rejilla de iconos
+            let cell = TRAY_CELL * s;
+            let grid_w = cell * TRAY_COLS as f32;
+            let gx = (pw as f32 - grid_w) / 2.0;
+            for (n, ic) in icons.iter().enumerate() {
+                let (col, row) = (n % TRAY_COLS, n / TRAY_COLS);
+                let cr = D2D_RECT_F { left: gx + col as f32 * cell + 2.0 * s, top: y + row as f32 * cell + 2.0 * s, right: gx + (col + 1) as f32 * cell - 2.0 * s, bottom: y + (row + 1) as f32 * cell - 2.0 * s };
+                self.hits.push((cr, Hit::Tray(n)));
+                self.hover_fill(&rt, &brush, Hit::Tray(n), cr, 10.0 * s);
+                if let Some(b) = self.tray_bitmap(&rt, ic) {
+                    let c = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
+                    let half = 10.0 * s;
+                    let ir = snap(D2D_RECT_F { left: c.0 - half, top: c.1 - half, right: c.0 + half, bottom: c.1 + half });
+                    dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+            }
+            if icons.is_empty() {
+                self.label(&rt, &brush, "Ninguna app tiene iconos en la bandeja", D2D_RECT_F { left: l, top: y, right: r, bottom: y + cell }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            y += icons.len().div_ceil(TRAY_COLS).max(1) as f32 * cell;
+            // Nombre del icono bajo el ratón
+            let tip = match self.panel_hover {
+                Some(Hit::Tray(n)) => icons.get(n).map(|i| i.tip.lines().next().unwrap_or("").to_string()).unwrap_or_default(),
+                _ => "Clic: abrir  ·  clic derecho: opciones".to_string(),
+            };
+            if let Some(f) = self.text.line(11.5 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
+                brush.SetColor(&muted);
+                self.text.draw(&rt, &f, &tip, D2D_RECT_F { left: l, top: y + 2.0 * s, right: r, bottom: y + 22.0 * s }, &brush);
+            }
+            y += 24.0 * s;
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.10));
+            rt.FillRectangle(&D2D_RECT_F { left: l, top: y + 5.0 * s, right: r, bottom: y + 6.0 * s }, &brush);
+            y += 12.0 * s;
+
+            // Volumen
+            let (vol, muted_on) = self.volume.unwrap_or((0.0, false));
+            let mute_r = D2D_RECT_F { left: l, top: y, right: l + 32.0 * s, bottom: y + 32.0 * s };
+            self.hits.push((mute_r, Hit::VolMute));
+            self.hover_fill(&rt, &brush, Hit::VolMute, mute_r, 8.0 * s);
+            brush.SetColor(&fg);
+            let g = if muted_on || vol <= 0.001 { '\u{E74F}' } else if vol < 0.34 { '\u{E993}' } else if vol < 0.67 { '\u{E994}' } else { '\u{E995}' };
+            self.glyph(&rt, &brush, g, mute_r, 16.0 * s);
+            let bar_l = l + 42.0 * s;
+            let bar_r = r - 44.0 * s;
+            let bar_hit = D2D_RECT_F { left: bar_l - 6.0 * s, top: y, right: bar_r + 6.0 * s, bottom: y + 32.0 * s };
+            self.hits.push((bar_hit, Hit::VolBar));
+            let ty = y + 14.0 * s;
+            let track = D2D_RECT_F { left: bar_l, top: ty, right: bar_r, bottom: ty + 5.0 * s };
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.5 * s, radiusY: 2.5 * s }, &brush);
+            let fx = bar_l + (bar_r - bar_l) * vol;
+            brush.SetColor(&if muted_on { muted } else { fg });
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: fx.max(bar_l + 5.0 * s), ..track }, radiusX: 2.5 * s, radiusY: 2.5 * s }, &brush);
+            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: fx, Y: ty + 2.5 * s }, radiusX: 7.0 * s, radiusY: 7.0 * s }, &brush);
+            let pct = if muted_on { "Mudo".to_string() } else { format!("{:.0} %", vol * 100.0) };
+            self.label(&rt, &brush, &pct, D2D_RECT_F { left: bar_r + 8.0 * s, top: y, right: r, bottom: y + 32.0 * s }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
+            y += 32.0 * s + 14.0 * s;
+
+            // Salida de sonido (solo si hay más de una)
+            if self.devices.len() > 1 {
+                self.label(&rt, &brush, "Salida de sonido", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 16.0 * s }, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                y += 22.0 * s;
+                let devs: Vec<(String, bool)> = self.devices.iter().map(|d| (d.name.clone(), d.default)).collect();
+                for (n, (name, def)) in devs.iter().enumerate() {
+                    let row = D2D_RECT_F { left: l - 6.0 * s, top: y, right: r + 6.0 * s, bottom: y + 28.0 * s };
+                    self.hits.push((row, Hit::Device(n)));
+                    let base = if *def { 0.10 } else { 0.0 };
+                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(Hit::Device(n)) { base + 0.08 } else { base }));
+                    if base > 0.0 || self.panel_hover == Some(Hit::Device(n)) {
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
+                    }
+                    if *def {
+                        brush.SetColor(&hex(0x5FD68A, 1.0));
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: row.left + 3.0 * s, top: row.top + 8.0 * s, right: row.left + 6.0 * s, bottom: row.bottom - 8.0 * s }, radiusX: 1.5 * s, radiusY: 1.5 * s }, &brush);
+                    }
+                    let low = name.to_lowercase();
+                    let g = if low.contains("auricular") || low.contains("headphone") || low.contains("headset") { '\u{E7F6}' } else if low.contains("hdmi") || low.contains("display") || low.contains("monitor") { '\u{E7F4}' } else { '\u{E7F5}' };
+                    brush.SetColor(&fg);
+                    self.glyph(&rt, &brush, g, D2D_RECT_F { left: row.left + 10.0 * s, right: row.left + 32.0 * s, ..row }, 13.0 * s);
+                    if let Some(f) = self.text.line(12.0 * s, if *def { 600 } else { 500 }, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&fg);
+                        self.text.draw(&rt, &f, name, D2D_RECT_F { left: row.left + 36.0 * s, right: row.right - 8.0 * s, ..row }, &brush);
+                    }
+                    y += 30.0 * s;
+                }
+                y += 10.0 * s;
+            }
+
+            // Accesos: ajustes rápidos (Wi-Fi, Bluetooth...) y notificaciones
+            let half = (r - l - 8.0 * s) / 2.0;
+            for (n, (h, g, txt)) in [(Hit::QuickSettings, '\u{E701}', "Ajustes rápidos"), (Hit::Notifications, '\u{EA8F}', "Notificaciones")].into_iter().enumerate() {
+                let x0 = l + n as f32 * (half + 8.0 * s);
+                let br = D2D_RECT_F { left: x0, top: y, right: x0 + half, bottom: y + 34.0 * s };
+                self.hits.push((br, h));
+                brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.16 } else { 0.08 }));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                brush.SetColor(&fg);
+                self.glyph(&rt, &brush, g, D2D_RECT_F { left: x0 + 6.0 * s, right: x0 + 30.0 * s, ..br }, 13.0 * s);
+                self.label(&rt, &brush, txt, D2D_RECT_F { left: x0 + 30.0 * s, right: x0 + half - 6.0 * s, ..br }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            }
+        }
+        let _ = self.panel.glass.end();
+    }
+
+    /// Ratón dentro del panel (reenviado por la ventana del panel).
+    pub fn panel_mouse(&mut self, msg: u32, x: i32, y: i32) {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP};
+        let (fx, fy) = (x as f32, y as f32);
+        let hit = self.hits.iter().rev().find(|(r, _)| contains(r, fx, fy)).map(|(_, h)| *h);
+        match msg {
+            WM_MOUSEMOVE => {
+                if self.vol_drag {
+                    self.set_volume_at(fx);
+                    return;
+                }
+                if hit != self.panel_hover {
+                    self.panel_hover = hit;
+                    self.draw_panel();
+                }
+            }
+            0x02A3 => {
+                if self.panel_hover.take().is_some() && self.panel.visible() {
+                    self.draw_panel();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if hit == Some(Hit::VolBar) {
+                    self.vol_drag = true;
+                    self.set_volume_at(fx);
+                }
+            }
+            WM_LBUTTONUP => {
+                if std::mem::take(&mut self.vol_drag) {
+                    return;
+                }
+                if let Some(h) = hit {
+                    self.panel_action(h, false, false);
+                }
+            }
+            WM_RBUTTONUP => {
+                if let Some(h @ Hit::Tray(_)) = hit {
+                    self.panel_action(h, true, false);
+                }
+            }
+            WM_LBUTTONDBLCLK => {
+                if let Some(h @ Hit::Tray(_)) = hit {
+                    self.panel_action(h, false, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_volume_at(&mut self, fx: f32) {
+        let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == Hit::VolBar) else { return };
+        let s = self.scale_dpi;
+        let (a, b) = (r.left + 6.0 * s, r.right - 6.0 * s);
+        let v = ((fx - a) / (b - a)).clamp(0.0, 1.0);
+        crate::audio::set(v);
+        self.volume = Some((v, false));
+        self.draw_panel();
+    }
+
+    fn panel_action(&mut self, h: Hit, right: bool, double: bool) {
+        match h {
+            Hit::MediaPlay => media::command(media::Cmd::PlayPause),
+            Hit::MediaNext => media::command(media::Cmd::Next),
+            Hit::MediaPrev => media::command(media::Cmd::Prev),
+            Hit::MediaOpen => {
+                self.panel.hide();
+                self.open_media_app();
+            }
+            Hit::Tray(n) => {
+                let Some(icon) = self.tray.get(n).cloned() else { return };
+                let Some((r, _)) = self.hits.iter().find(|(_, x)| *x == h).copied() else { return };
+                let mut pr = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.panel.hwnd, &mut pr);
+                }
+                let sx = pr.left + ((r.left + r.right) / 2.0) as i32;
+                let sy = pr.top + ((r.top + r.bottom) / 2.0) as i32;
+                tray::click(&icon, right, double, sx, sy);
+            }
+            Hit::VolMute => {
+                crate::audio::toggle_mute();
+                self.volume = crate::audio::get();
+                self.draw_panel();
+            }
+            Hit::VolBar => {}
+            Hit::Device(n) => {
+                if let Some(d) = self.devices.get(n) {
+                    crate::audio::set_output(&d.id);
+                }
+                self.devices = crate::audio::outputs();
+                self.volume = crate::audio::get();
+                self.draw_panel();
+            }
+            Hit::QuickSettings => {
+                self.panel.hide();
+                apps::hotkey(&[VK_LWIN, VK_A]);
+            }
+            Hit::Notifications => {
+                self.panel.hide();
+                apps::hotkey(&[VK_LWIN, VK_N]);
+            }
+        }
+    }
+
+    /// Trae al frente la app que está sonando (o la abre).
+    fn open_media_app(&mut self) {
+        let Some(src) = self.media.as_ref().map(|m| m.source.to_lowercase()) else { return };
+        let stem = src.trim_end_matches(".exe").to_string();
+        for it in &self.items {
+            let hit = match &it.key {
+                Some(AppKey::Aumid(a)) => a.to_lowercase() == src,
+                Some(AppKey::Exe(e)) => std::path::Path::new(e).file_stem().is_some_and(|f| f.to_string_lossy().to_lowercase() == stem),
+                None => false,
+            };
+            if hit {
+                if let Some(h) = it.windows.last() {
+                    apps::focus(*h);
+                    return;
+                }
+            }
+        }
+        if !src.ends_with(".exe") {
+            apps::launch(&format!("shell:AppsFolder\\{}", self.media.as_ref().map(|m| m.source.clone()).unwrap_or_default()));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menú del clic derecho
+// ---------------------------------------------------------------------------------------------
+
+const CMD_NEW: usize = 1;
+const CMD_PIN: usize = 2;
+const CMD_UNPIN: usize = 3;
+const CMD_CLOSE: usize = 4;
+const CMD_WIN: usize = 10; // + índice de ventana
+const CMD_CLAUDE_PANEL: usize = 50;
+const CMD_CLAUDE_WEB: usize = 51;
+const CMD_TASKMGR: usize = 52;
+const CMD_CALENDAR: usize = 53;
+const CMD_SETTINGS_SOUND: usize = 54;
+const CMD_MEDIA_PLAY: usize = 60;
+const CMD_MEDIA_NEXT: usize = 61;
+const CMD_MEDIA_PREV: usize = 62;
+const CMD_MEDIA_OPEN: usize = 63;
+const CMD_TRAY_PANEL: usize = 64;
+const CMD_QUICK: usize = 65;
+pub const CMD_QUIT: usize = 99;
+
+impl Dock {
+    pub fn context_menu(&mut self, x: i32) {
+        self.tip.hide();
+        let Some(i) = self.hit_test(x) else { return };
+        self.menu_target = Some(i);
+        let it = &self.items[i];
+        let mut e: Vec<Entry> = Vec::new();
+        let item = |id: usize, label: &str| Entry::Item { id, label: label.to_string(), check: false, danger: false };
+        match it.kind {
+            Kind::App => {
+                e.push(Entry::Header(it.name.clone()));
+                self.menu_windows = it.windows.clone();
+                if it.windows.len() > 1 {
+                    for (k, h) in it.windows.iter().enumerate().take(8) {
+                        let mut t = apps::window_title(*h);
+                        if t.chars().count() > 34 {
+                            t = t.chars().take(33).collect::<String>() + "…";
+                        }
+                        e.push(Entry::Item { id: CMD_WIN + k, label: t, check: *h == self.foreground, danger: false });
+                    }
+                    e.push(Entry::Separator);
+                }
+                e.push(item(CMD_NEW, if it.windows.is_empty() { "Abrir" } else { "Nueva ventana" }));
+                if it.pinned.is_some() {
+                    e.push(item(CMD_UNPIN, "Quitar del dock"));
+                } else {
+                    e.push(item(CMD_PIN, "Fijar en el dock"));
+                }
+                if !it.windows.is_empty() {
+                    e.push(Entry::Separator);
+                    let label = if it.windows.len() > 1 { format!("Cerrar las {} ventanas", it.windows.len()) } else { "Cerrar ventana".into() };
+                    e.push(Entry::Item { id: CMD_CLOSE, label, check: false, danger: true });
+                }
+            }
+            Kind::Claude => {
+                e.push(Entry::Header("Claude".into()));
+                e.push(item(CMD_CLAUDE_PANEL, "Ver uso detallado"));
+                e.push(item(CMD_CLAUDE_WEB, "Abrir uso en claude.ai"));
+            }
+            Kind::System => {
+                e.push(Entry::Header("Sistema".into()));
+                e.push(item(CMD_TASKMGR, "Administrador de tareas"));
+                e.push(item(CMD_SETTINGS_SOUND, "Configuración del sistema"));
+            }
+            Kind::Media => {
+                let (title, playing, app) = match &self.media {
+                    Some(m) => (m.title.clone(), m.playing, m.source_name()),
+                    None => ("Música".into(), false, String::new()),
+                };
+                e.push(Entry::Header(title));
+                e.push(item(CMD_MEDIA_PLAY, if playing { "Pausar" } else { "Reproducir" }));
+                e.push(item(CMD_MEDIA_NEXT, "Siguiente"));
+                e.push(item(CMD_MEDIA_PREV, "Anterior"));
+                if !app.is_empty() {
+                    e.push(Entry::Separator);
+                    e.push(item(CMD_MEDIA_OPEN, &format!("Abrir {app}")));
+                }
+            }
+            Kind::Tray => {
+                e.push(Entry::Header("Bandeja del sistema".into()));
+                e.push(item(CMD_TRAY_PANEL, "Ver iconos"));
+                e.push(item(CMD_QUICK, "Wi-Fi, sonido y ajustes rápidos"));
+            }
+            Kind::Clock => {
+                e.push(Entry::Header(self.clock.long_date.clone()));
+                e.push(item(CMD_CALENDAR, "Calendario y notificaciones"));
+            }
+        }
+        if it.kind != Kind::App {
+            e.push(Entry::Separator);
+            e.push(item(CMD_QUIT, "Salir de Vidrio"));
+        }
+        let s = self.scale_dpi;
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let fr = self.frame();
+        let cx = wr.left + (fr.centers[i] * s).round() as i32;
+        let bottom = wr.top + ((HEAD - 2.0) * s).round() as i32;
+        let mon = self.monitor_rect();
+        menu::show(e, cx, bottom, s, mon.left, mon.right);
+    }
+
+    /// Ejecuta una opción del menú. Devuelve `true` si hay que salir de Vidrio.
+    pub fn menu_command(&mut self, id: usize) -> bool {
+        let Some(i) = self.menu_target.take().filter(|i| *i < self.items.len()) else { return id == CMD_QUIT };
+        match id {
+            CMD_QUIT => return true,
+            CMD_CLAUDE_PANEL => self.open_panel(PanelKind::Claude, i),
+            CMD_MEDIA_PLAY => media::command(media::Cmd::PlayPause),
+            CMD_MEDIA_NEXT => media::command(media::Cmd::Next),
+            CMD_MEDIA_PREV => media::command(media::Cmd::Prev),
+            CMD_MEDIA_OPEN => self.open_media_app(),
+            CMD_TRAY_PANEL => self.open_panel(PanelKind::Tray, i),
+            CMD_QUICK => apps::hotkey(&[VK_LWIN, VK_A]),
+            CMD_CLAUDE_WEB => apps::launch("https://claude.ai/settings/usage"),
+            CMD_TASKMGR => apps::launch("taskmgr.exe"),
+            CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
+            CMD_CALENDAR => apps::launch("ms-actioncenter:"),
+            CMD_NEW => {
+                let it = &self.items[i];
+                let target = it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone());
+                apps::launch(&target);
+            }
+            CMD_CLOSE => self.menu_windows.iter().for_each(|h| apps::close(*h)),
+            CMD_PIN => {
+                let it = &self.items[i];
+                let (aumid, exe) = match &it.key {
+                    Some(AppKey::Aumid(a)) => (Some(a.clone()), None),
+                    Some(AppKey::Exe(e)) => (None, Some(e.clone())),
+                    None => (None, None),
+                };
+                self.pinned.push(Pinned {
+                    name: it.name.clone(),
+                    launch: it.icon_source.clone(),
+                    icon_source: it.icon_source.clone(),
+                    aumid,
+                    target_exe: exe,
+                });
+                crate::config::save_pins(&self.pinned);
+                self.rebuild_items();
+            }
+            CMD_UNPIN => {
+                if let Some(p) = &self.items[i].pinned {
+                    let launch = p.launch.clone();
+                    self.pinned.retain(|x| x.launch != launch);
+                    crate::config::save_pins(&self.pinned);
+                    self.rebuild_items();
+                }
+            }
+            w if (CMD_WIN..CMD_WIN + 8).contains(&w) => {
+                if let Some(h) = self.menu_windows.get(w - CMD_WIN) {
+                    apps::focus(*h);
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+/// Alinea un rectángulo a píxeles enteros para que los iconos en reposo no salgan borrosos.
+fn snap(r: D2D_RECT_F) -> D2D_RECT_F {
+    let w = (r.right - r.left).round();
+    let h = (r.bottom - r.top).round();
+    let left = r.left.round();
+    let top = r.top.round();
+    D2D_RECT_F { left, top, right: left + w, bottom: top + h }
 }

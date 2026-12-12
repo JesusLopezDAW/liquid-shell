@@ -6,18 +6,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod audio;
 mod claude;
 mod dock;
 mod gfx;
 mod glasswin;
+mod config;
 mod icons;
+mod media;
+mod menu;
+mod panel;
 mod sysinfo;
 mod taskbar;
 mod tooltip;
+mod tray;
 
 use std::cell::RefCell;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
@@ -38,9 +44,6 @@ static mut WM_TASKBAR_CREATED: u32 = 0;
 static mut KEEP_TASKBAR: bool = false;
 
 const CLASS: PCWSTR = w!("VidrioDock");
-const MENU_CLOSE: usize = 100;
-const MENU_LAUNCH: usize = 101;
-const MENU_QUIT: usize = 199;
 
 // Eventos de WinEvent que nos interesan.
 const EV_FOREGROUND: u32 = 0x0003;
@@ -57,6 +60,10 @@ const EV_UNCLOAKED: u32 = 0x8018;
 
 fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
     DOCK.with(|d| d.try_borrow_mut().ok().and_then(|mut d| d.as_mut().map(f)))
+}
+
+fn hi(l: LPARAM) -> i32 {
+    ((l.0 >> 16) & 0xFFFF) as i16 as i32
 }
 
 fn lo(l: LPARAM) -> i32 {
@@ -107,49 +114,6 @@ unsafe extern "system" fn win_event(
     }
 }
 
-fn show_menu(hwnd: HWND, x: i32) {
-    let info = with_dock(|d| d.item_at(x).map(|i| (i.windows.clone(), i.name.clone(), i.pinned.is_some())));
-    let Some(info) = info else { return };
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        if let Some((wins, name, _)) = &info {
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &windows::core::HSTRING::from(name.as_str()));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, MENU_LAUNCH, w!("Abrir otra ventana"));
-            if !wins.is_empty() {
-                let label = if wins.len() > 1 { w!("Cerrar todas las ventanas") } else { w!("Cerrar ventana") };
-                let _ = AppendMenuW(menu, MF_STRING, MENU_CLOSE, label);
-            }
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        }
-        let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Salir de Vidrio"));
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_CENTERALIGN, pt.x, pt.y, Some(0), hwnd, None);
-        let _ = DestroyMenu(menu);
-        match cmd.0 as usize {
-            MENU_QUIT => {
-                let _ = DestroyWindow(hwnd);
-            }
-            MENU_CLOSE => {
-                if let Some((wins, _, _)) = info {
-                    wins.into_iter().for_each(apps::close);
-                }
-            }
-            MENU_LAUNCH => {
-                with_dock(|d| {
-                    if let Some(it) = d.item_at(x) {
-                        let target = it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone());
-                        apps::launch(&target);
-                    }
-                });
-            }
-            _ => {}
-        }
-    }
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == WM_TASKBAR_CREATED && msg != 0 {
@@ -172,6 +136,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_dock(|d| d.claude_updated());
                 LRESULT(0)
             }
+            media::WM_MEDIA => {
+                with_dock(|d| d.media_updated());
+                LRESULT(0)
+            }
+            tray::WM_TRAY => {
+                with_dock(|d| d.tray_updated());
+                LRESULT(0)
+            }
+            panel::WM_PANEL_MOUSE => {
+                with_dock(|d| d.panel_mouse(wp.0 as u32, lo(lp), hi(lp)));
+                LRESULT(0)
+            }
+            dock::WM_ISLAND => {
+                with_dock(|d| d.island_mouse(wp.0 as u32, lp));
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                with_dock(|d| d.capture_lost());
+                LRESULT(0)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
                 TRACKING.with(|t| {
@@ -186,7 +170,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         *t.borrow_mut() = true;
                     }
                 });
-                with_dock(|d| d.mouse_move(lo(lp)));
+                with_dock(|d| d.mouse_move(lo(lp), hi(lp), wp.0 & 0x0001 != 0));
                 LRESULT(0)
             }
             0x02A3 /* WM_MOUSELEAVE */ => {
@@ -206,7 +190,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                show_menu(hwnd, lo(lp));
+                with_dock(|d| d.context_menu(lo(lp)));
+                LRESULT(0)
+            }
+            menu::WM_MENU_CMD => {
+                if with_dock(|d| d.menu_command(wp.0)) == Some(true) {
+                    let _ = DestroyWindow(hwnd);
+                }
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -222,6 +212,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     dock::TIMER_TIP => {
                         with_dock(|d| d.show_tip());
+                    }
+                    dock::TIMER_ISLAND_ANIM => {
+                        with_dock(|d| d.island_anim());
+                    }
+                    dock::TIMER_ISLAND_HOVER => {
+                        with_dock(|d| d.island_hover_timer());
+                    }
+                    dock::TIMER_ISLAND_TICK => {
+                        with_dock(|d| d.island_tick());
+                    }
+                    dock::TIMER_ISLAND_ALERT => {
+                        with_dock(|d| d.island_alert_done());
+                    }
+                    dock::TIMER_MEDIA => {
+                        with_dock(|d| d.media_tick());
                     }
                     _ => {}
                 }
@@ -302,12 +307,17 @@ fn main() -> windows::core::Result<()> {
 
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
+        // Si Vidrio corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
 
 
         let pid = GetCurrentProcessId();
         let shared: claude::Shared = Default::default();
-        let dock = Dock::new(hwnd, pid, shared.clone())?;
+        let media_shared: media::Shared = Default::default();
+        let dock = Dock::new(hwnd, pid, shared.clone(), media_shared.clone())?;
         claude::spawn(hwnd, shared);
+        media::spawn(hwnd, media_shared);
+        tray::init(hwnd);
         DOCK.with(|d| *d.borrow_mut() = Some(dock));
         with_dock(|d| {
             d.layout();

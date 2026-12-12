@@ -115,13 +115,19 @@ impl GlassWindow {
             content.SetRelativeSizeAdjustment(full)?;
             content.SetBrush(&c.CreateSurfaceBrushWithSurface(&surface)?)?;
 
-            let children = root.Children()?;
-            children.InsertAtTop(&backdrop)?;
-            children.InsertAtTop(&veil)?;
-            children.InsertAtTop(&content)?;
-
+            // Solo el cristal (desenfoque + velo) se recorta a la cápsula; el contenido puede
+            // sobresalir, como los iconos ampliados del dock.
+            let glass = c.CreateContainerVisual()?;
+            glass.SetRelativeSizeAdjustment(full)?;
+            let gc = glass.Children()?;
+            gc.InsertAtTop(&backdrop)?;
+            gc.InsertAtTop(&veil)?;
             let geo = c.CreateRoundedRectangleGeometry()?;
-            root.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+            glass.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+
+            let children = root.Children()?;
+            children.InsertAtTop(&glass)?;
+            children.InsertAtTop(&content)?;
 
             let surface_interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
             Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0) })
@@ -135,11 +141,17 @@ impl GlassWindow {
             self.size = (w, h);
             unsafe { self.surface_interop.Resize(SIZE { cx: w, cy: h })? };
         }
-        self.geo.SetSize(Vector2 { X: w as f32, Y: h as f32 })?;
-        self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+        self.set_capsule(0.0, 0.0, w as f32, h as f32, radius)?;
         let _ = &self.root;
         let _ = &self.surface;
         Ok(())
+    }
+
+    /// Coloca la cápsula de cristal dentro de la ventana (píxeles).
+    pub fn set_capsule(&self, x: f32, y: f32, w: f32, h: f32, radius: f32) -> Result<()> {
+        self.geo.SetOffset(Vector2 { X: x, Y: y })?;
+        self.geo.SetSize(Vector2 { X: w, Y: h })?;
+        self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius })
     }
 
     pub fn size(&self) -> (i32, i32) {

@@ -61,7 +61,7 @@ pub struct Clock {
     pub short_date: String,
     pub long_date: String,
     pub minute_key: u32,
-    pub second: u16,
+    pub dow: u16,
 }
 
 pub fn clock() -> Clock {
@@ -72,6 +72,6 @@ pub fn clock() -> Clock {
         short_date: format!("{} {}", t.wDay, &mes[..3]),
         long_date: format!("{}, {} de {} de {}", DIAS[(t.wDayOfWeek % 7) as usize], t.wDay, mes, t.wYear),
         minute_key: t.wDay as u32 * 1440 + t.wHour as u32 * 60 + t.wMinute as u32,
-        second: t.wSecond,
+        dow: t.wDayOfWeek % 7,
     }
 }

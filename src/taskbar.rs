@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, ShowWindowAsync,
+    FindWindowExW, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL, ShowWindowAsync,
 };
 use windows::core::w;
 
@@ -26,10 +26,9 @@ static ORIGINAL_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
 fn taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            if !h.is_invalid() {
-                out.push(h);
-            }
+        // Vidrio tiene su propia Shell_TrayWnd (bandeja): hay que coger la de explorer.
+        if let Some(h) = crate::tray::explorer_tray() {
+            out.push(h);
         }
         let mut after = HWND::default();
         while let Ok(h) = FindWindowExW(None, Some(after), w!("Shell_SecondaryTrayWnd"), None) {
