@@ -128,6 +128,11 @@ enum Hit {
     AccLogout,
     /// Cambiar el color de la cuenta n.
     AcctColor(usize),
+    /// Iniciar sesión de nuevo / cambiar el nombre de la cuenta n.
+    AcctLogin(usize),
+    AcctRename(usize),
+    AddClaude,
+    AddCodex,
     OpenSettings,
 }
 
@@ -277,6 +282,10 @@ pub struct Dock {
     /// Cuentas detectadas (Claude y Codex) y el uso de las que no son la principal.
     cuentas: Vec<crate::cuentas::Cuenta>,
     usos: Vec<(String, crate::cuentas::Uso)>,
+    /// Menú contextual: lista de accesos mostrada, app a la que pertenece y X donde se abrió.
+    menu_jumps: Vec<crate::jumplist::JItem>,
+    menu_app: String,
+    menu_x: i32,
 }
 
 impl Dock {
@@ -382,6 +391,9 @@ impl Dock {
             prod: None,
             cuentas: crate::cuentas::detectar(),
             usos: Vec::new(),
+            menu_jumps: Vec::new(),
+            menu_app: String::new(),
+            menu_x: 0,
         };
         dock.refresh_windows();
         unsafe {
@@ -1004,8 +1016,8 @@ impl Dock {
             let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
         }
         let Some(i) = self.hover else { return };
-        if self.panel.visible() {
-            return; // con el panel abierto el texto emergente estorba
+        if self.panel.visible() || menu::visible() {
+            return; // con el panel o el menú abiertos el texto emergente estorba
         }
         let text = self.tooltip_text(i);
         if text.is_empty() {
@@ -2672,7 +2684,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);
@@ -2887,11 +2899,14 @@ const CMD_MEDIA_OPEN: usize = 63;
 const CMD_TRAY_PANEL: usize = 64;
 const CMD_QUICK: usize = 65;
 const CMD_SETTINGS: usize = 66;
+const CMD_JUMP: usize = 200; // + índice en la lista de accesos (hasta 40)
 pub const CMD_QUIT: usize = 99;
 
 impl Dock {
     pub fn context_menu(&mut self, x: i32) {
         self.tip.hide();
+        crate::preview::hide();
+        self.menu_x = x;
         let Some(i) = self.hit_test(x) else { return };
         self.menu_target = Some(i);
         let it = &self.items[i];
@@ -2909,6 +2924,32 @@ impl Dock {
                         }
                         e.push(Entry::Item { id: CMD_WIN + k, label: t, check: *h == self.foreground, danger: false });
                     }
+                    e.push(Entry::Separator);
+                }
+                // Lista de accesos (como la barra de Windows): fijados y recientes de la app.
+                let app = item_key(it);
+                let aumid = match &it.key {
+                    Some(AppKey::Aumid(a)) => Some(a.clone()),
+                    _ => it.pinned.as_ref().and_then(|p| p.aumid.clone()),
+                };
+                let exe = match &it.key {
+                    Some(AppKey::Exe(e)) => Some(e.clone()),
+                    _ => it.pinned.as_ref().and_then(|p| p.target_exe.clone()),
+                }
+                .or_else(|| it.windows.first().and_then(|h| apps::describe_window(*h)).and_then(|w| w.exe));
+                let secs = crate::jumplist::sections(&app, aumid.as_deref(), exe.as_deref(), 10);
+                self.menu_app = app;
+                self.menu_jumps.clear();
+                for (title, items, pinned) in secs {
+                    e.push(Entry::Section(title));
+                    for j in items {
+                        let low = format!("{} {}", j.file, j.args).to_lowercase();
+                        let glyph = if low.contains("http") { '\u{E774}' } else if low.contains("--folder-uri") || std::path::Path::new(&j.file).extension().is_none() { '\u{E8B7}' } else { '\u{E8A5}' };
+                        e.push(Entry::Jump { id: CMD_JUMP + self.menu_jumps.len(), label: j.title.clone(), pinned, glyph });
+                        self.menu_jumps.push(j);
+                    }
+                }
+                if !self.menu_jumps.is_empty() {
                     e.push(Entry::Separator);
                 }
                 e.push(item(CMD_NEW, if it.windows.is_empty() { "Abrir" } else { "Nueva ventana" }));
@@ -2976,6 +3017,21 @@ impl Dock {
 
     /// Ejecuta una opción del menú. Devuelve `true` si hay que salir de liquid-shell.
     pub fn menu_command(&mut self, id: usize) -> bool {
+        // Lista de accesos: abrir, o fijar/quitar y volver a abrir el menú para verlo.
+        if (CMD_JUMP..CMD_JUMP + 40).contains(&id) {
+            if let Some(j) = self.menu_jumps.get(id - CMD_JUMP) {
+                j.launch();
+            }
+            return false;
+        }
+        if (CMD_JUMP + menu::JUMP_PIN..CMD_JUMP + menu::JUMP_PIN + 40).contains(&id) {
+            if let Some(j) = self.menu_jumps.get(id - CMD_JUMP - menu::JUMP_PIN).cloned() {
+                crate::jumplist::toggle_pin(&self.menu_app, &j);
+                let x = self.menu_x;
+                self.context_menu(x);
+            }
+            return false;
+        }
         let Some(i) = self.menu_target.take().filter(|i| *i < self.items.len()) else { return id == CMD_QUIT };
         match id {
             CMD_QUIT => return true,

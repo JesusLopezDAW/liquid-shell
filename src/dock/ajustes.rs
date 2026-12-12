@@ -55,7 +55,7 @@ const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de cuentas: la principal, una fila por cuenta y los botones de sesión.
 fn h_cuentas(n: usize) -> f32 {
-    TITLE_H + 44.0 + 8.0 + n.max(1) as f32 * ROW_H + 8.0 + 32.0 + 14.0
+    TITLE_H + n.max(1) as f32 * ROW_H + 8.0 + 32.0 + 14.0
 }
 const H_CONSUMO: f32 = TITLE_H + 3.0 * ROW_H + 8.0 + 60.0 + 8.0 + 18.0 + 12.0;
 
@@ -296,6 +296,17 @@ impl Dock {
                 crate::cuentas::guardar(&self.cuentas);
                 self.invalidate();
             }
+            Hit::AddClaude | Hit::AddCodex => {
+                self.panel.hide();
+                crate::cuentas::anadir(if h == Hit::AddCodex { crate::cuentas::Prov::Codex } else { crate::cuentas::Prov::Claude });
+            }
+            Hit::AcctLogin(i) | Hit::AcctRename(i) => {
+                if let Some(c) = self.cuentas.get(i).cloned() {
+                    self.panel.hide();
+                    let acc = if matches!(h, Hit::AcctLogin(_)) { crate::cuentas::Accion::Sesion } else { crate::cuentas::Accion::Renombrar };
+                    crate::cuentas::terminal(c.prov, &c.dir, acc);
+                }
+            }
             Hit::AccLogin => {
                 self.panel.hide();
                 crate::cuenta::terminal("login");
@@ -513,6 +524,12 @@ impl Dock {
     /// Fila con icono, nombre, explicación e interruptor. Toda la fila es pulsable.
     #[allow(clippy::too_many_arguments)]
     fn switch_row(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, left: f32, right: f32, top: f32, o: Opt, g: char, rgb: u32, name: &str, sub: &str, enabled: bool) {
+        self.switch_row_r(rt, brush, left, right, top, o, g, rgb, name, sub, enabled, 0.0);
+    }
+
+    /// Como `switch_row`, dejando `reserve` lógicos libres a la izquierda del interruptor.
+    #[allow(clippy::too_many_arguments)]
+    fn switch_row_r(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, left: f32, right: f32, top: f32, o: Opt, g: char, rgb: u32, name: &str, sub: &str, enabled: bool, reserve: f32) {
         let s = self.scale_dpi;
         let row = D2D_RECT_F { left: left + 4.0 * s, top, right: right - 4.0 * s, bottom: top + ROW_H * s };
         if enabled {
@@ -527,7 +544,7 @@ impl Dock {
         let c = Vector2 { X: left + 28.0 * s, Y: top + ROW_H / 2.0 * s };
         self.icon_badge(rt, brush, c, g, rgb);
         let tx = left + 52.0 * s;
-        let tr = right - 68.0 * s;
+        let tr = right - (68.0 + reserve) * s;
         self.label(rt, brush, name, D2D_RECT_F { left: tx, top: c.Y - 17.0 * s, right: tr, bottom: c.Y + 1.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, ink(1.0));
         self.small(rt, brush, sub, D2D_RECT_F { left: tx, top: c.Y, right: tr, bottom: c.Y + 16.0 * s }, ink(0.58));
         // Interruptor de cristal líquido (52×28, pomo en píldora de 32×22): el pomo viaja con un
@@ -634,80 +651,43 @@ impl Dock {
 
     fn draw_account(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
         let s = self.scale_dpi;
-        let acc = self.cuenta.clone();
-        let chip = if !self.cfg.claude {
-            ("Claude desactivado", 0xAEAEB2)
-        } else if acc.sesion {
-            ("Sesión iniciada", if gfx::is_light() { 0x1E9E4A } else { 0x5FD68A })
-        } else {
-            ("Sin sesión", 0xFF9F0A)
-        };
         let n = self.cuentas.len();
+        let chip = if !self.cfg.claude { ("Claude desactivado", 0xAEAEB2) } else { ("Un widget por cuenta", if gfx::is_light() { 0x6E6E73 } else { 0xAEAEB2 }) };
         let rc = self.card(rt, brush, x, y, w, h_cuentas(n), "Cuentas", Some(chip));
-        // Avatar con la inicial, en el naranja de Claude.
-        let c = Vector2 { X: rc.left + 34.0 * s, Y: rc.top + (TITLE_H + 22.0) * s };
-        unsafe {
-            brush.SetColor(&hex(0xD97757, 1.0));
-            rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 20.0 * s, radiusY: 20.0 * s }, brush);
-        }
-        let who = if !acc.nombre.is_empty() { acc.nombre.clone() } else if !acc.email.is_empty() { acc.email.clone() } else { String::new() };
-        let initial = who.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-        let av = D2D_RECT_F { left: c.X - 20.0 * s, top: c.Y - 20.0 * s, right: c.X + 20.0 * s, bottom: c.Y + 20.0 * s };
-        if initial.is_empty() {
-            unsafe { brush.SetColor(&color(1.0, 1.0, 1.0, 1.0)) };
-            self.glyph(rt, brush, '\u{E77B}', av, 16.0 * s);
-        } else {
-            self.label(rt, brush, &initial, av, 16.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, color(1.0, 1.0, 1.0, 1.0));
-        }
-        let tx = c.X + 30.0 * s;
-        let tr = rc.right - 14.0 * s;
-        let (l1, l2) = if acc.sesion {
-            let plan = acc.plan.clone().map(|p| format!("Plan {p}")).unwrap_or_default();
-            let line2 = match (acc.email.is_empty(), plan.is_empty()) {
-                (false, false) => format!("{} · {plan}", acc.email),
-                (false, true) => acc.email.clone(),
-                (true, false) => plan,
-                (true, true) => "Claude Code".into(),
-            };
-            (if who.is_empty() { "Claude Code".to_string() } else { who.clone() }, line2)
-        } else {
-            ("Sin sesión de Claude Code".to_string(), "Inicia sesión para ver tus límites".to_string())
-        };
-        if let Some(f) = self.text.line(13.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
-            unsafe { brush.SetColor(&ink(1.0)) };
-            self.text.draw(rt, &f, &l1, D2D_RECT_F { left: tx, top: c.Y - 19.0 * s, right: tr, bottom: c.Y + 1.0 * s }, brush);
-        }
-        self.small(rt, brush, &l2, D2D_RECT_F { left: tx, top: c.Y + 1.0 * s, right: tr, bottom: c.Y + 19.0 * s }, ink(0.58));
-        // Una fila por cuenta: su color (clic para cambiarlo), qué es y si sale en el dock.
-        let row0 = rc.top + (TITLE_H + 44.0 + 8.0) * s;
-        unsafe {
-            brush.SetColor(&ink(0.08));
-            rt.FillRectangle(&D2D_RECT_F { left: rc.left + 14.0 * s, top: row0 - 5.0 * s, right: rc.right - 14.0 * s, bottom: row0 - 4.0 * s }, brush);
-        }
+        // Una fila por cuenta: su color (clic para cambiarlo), su nombre, iniciar sesión,
+        // cambiar el nombre y si su uso sale en el dock.
+        let row0 = rc.top + TITLE_H * s;
         let usos = self.usos.clone();
         for (i, c) in self.cuentas.clone().iter().enumerate() {
             let top = row0 + i as f32 * ROW_H * s;
             let g = if c.prov == crate::cuentas::Prov::Codex { '\u{E943}' } else { '\u{E8BD}' };
-            let sub = if c.principal {
-                "Principal: paneles de uso e isla".to_string()
-            } else {
-                usos.iter().find(|(id, _)| *id == c.id).and_then(|(_, u)| u.aviso.clone()).unwrap_or_else(|| c.detalle.clone())
-            };
-            self.switch_row(rt, brush, rc.left, rc.right, top, Opt::Cuenta(i as u8), g, c.color, &c.nombre, &sub, self.cfg.claude);
-            let bc = Vector2 { X: rc.left + 28.0 * s, Y: top + ROW_H / 2.0 * s };
-            self.hits.push((D2D_RECT_F { left: bc.X - 15.0 * s, top: bc.Y - 15.0 * s, right: bc.X + 15.0 * s, bottom: bc.Y + 15.0 * s }, Hit::AcctColor(i)));
+            let sub = usos
+                .iter()
+                .find(|(id, _)| *id == c.id)
+                .and_then(|(_, u)| u.aviso.clone())
+                .unwrap_or_else(|| if c.principal { format!("{} · principal", c.detalle) } else { c.detalle.clone() });
+            self.switch_row_r(rt, brush, rc.left, rc.right, top, Opt::Cuenta(i as u8), g, c.color, &c.nombre, &sub, self.cfg.claude, 56.0);
+            let cy = top + ROW_H / 2.0 * s;
+            self.hits.push((D2D_RECT_F { left: rc.left + 13.0 * s, top: cy - 15.0 * s, right: rc.left + 43.0 * s, bottom: cy + 15.0 * s }, Hit::AcctColor(i)));
+            // Botones pequeños: iniciar sesión y cambiar el nombre.
+            for (k, (h, glyph)) in [(Hit::AcctLogin(i), '\u{E8D7}'), (Hit::AcctRename(i), '\u{E70F}')].into_iter().enumerate() {
+                let cx = rc.right - (108.0 - k as f32 * 28.0) * s;
+                let r = D2D_RECT_F { left: cx - 12.0 * s, top: cy - 12.0 * s, right: cx + 12.0 * s, bottom: cy + 12.0 * s };
+                self.hits.push((r, h));
+                unsafe {
+                    brush.SetColor(&ink(if self.panel_hover == Some(h) { 0.18 } else { 0.08 }));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: 12.0 * s, radiusY: 12.0 * s }, brush);
+                    brush.SetColor(&ink(0.85));
+                }
+                self.glyph(rt, brush, glyph, r, 11.0 * s);
+            }
         }
-        // Botones (de la cuenta principal)
+        // Añadir cuentas
         let by = row0 + n.max(1) as f32 * ROW_H * s + 8.0 * s;
         let bl = rc.left + 14.0 * s;
         let br = rc.right - 14.0 * s;
-        if acc.sesion {
-            let half = (br - bl - 8.0 * s) / 2.0;
-            self.button(rt, brush, D2D_RECT_F { left: bl, top: by, right: bl + half, bottom: by + 32.0 * s }, "Cambiar de cuenta", Hit::AccLogin, 0);
-            let (t, k) = if self.logout_confirm { ("Pulsa otra vez", 3) } else { ("Cerrar sesión", 2) };
-            self.button(rt, brush, D2D_RECT_F { left: br - half, top: by, right: br, bottom: by + 32.0 * s }, t, Hit::AccLogout, k);
-        } else {
-            self.button(rt, brush, D2D_RECT_F { left: bl, top: by, right: br, bottom: by + 32.0 * s }, "Iniciar sesión", Hit::AccLogin, 1);
-        }
+        let half = (br - bl - 8.0 * s) / 2.0;
+        self.button(rt, brush, D2D_RECT_F { left: bl, top: by, right: bl + half, bottom: by + 32.0 * s }, "+ Cuenta de Claude", Hit::AddClaude, 0);
+        self.button(rt, brush, D2D_RECT_F { left: br - half, top: by, right: br, bottom: by + 32.0 * s }, "+ Cuenta de Codex", Hit::AddCodex, 0);
     }
 }

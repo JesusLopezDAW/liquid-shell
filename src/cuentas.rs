@@ -133,6 +133,85 @@ fn claude_info(dir: &Path, principal: bool) -> (String, String, bool) {
     (email, plan, sesion)
 }
 
+/// Nombre que el usuario le dio a la cuenta (lo escribe la terminal de «Añadir cuenta»).
+const NOMBRE_FILE: &str = "liquid-shell-nombre.txt";
+
+fn nombre_propio(dir: &Path) -> Option<String> {
+    let t = std::fs::read_to_string(dir.join(NOMBRE_FILE)).ok()?;
+    let t = t.trim_start_matches('\u{feff}').trim().to_string();
+    (!t.is_empty()).then_some(t)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Añadir cuentas, iniciar sesión y renombrar: en una terminal (cmd) que lo explica todo
+// ---------------------------------------------------------------------------------------------
+
+/// Qué hace la terminal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Accion {
+    /// Pide un nombre e inicia sesión (cuenta nueva).
+    Anadir,
+    /// Vuelve a iniciar sesión (o cambia de cuenta).
+    Sesion,
+    /// Solo cambia el nombre.
+    Renombrar,
+}
+
+/// Carpeta libre para una cuenta nueva: `~/.claude-2`, `~/.claude-3`… o `~/.codex-2`…
+fn nueva_carpeta(prov: Prov) -> PathBuf {
+    let base = if prov == Prov::Codex { ".codex-" } else { ".claude-" };
+    (2..1000).map(|n| home().join(format!("{base}{n}"))).find(|p| !p.exists()).unwrap_or_else(|| home().join(format!("{base}x")))
+}
+
+/// Añade una cuenta nueva del proveedor: crea su carpeta y abre la terminal.
+pub fn anadir(prov: Prov) {
+    let dir = nueva_carpeta(prov);
+    let _ = std::fs::create_dir_all(&dir);
+    terminal(prov, &dir, Accion::Anadir);
+}
+
+/// Abre una terminal que hace `accion` sobre la cuenta de `dir`. El guion se escribe en
+/// `%APPDATA%\liquid-shell\cuenta.cmd`; no lleva ningún dato secreto.
+pub fn terminal(prov: Prov, dir: &Path, accion: Accion) {
+    let d = dir.display().to_string();
+    let quien = if prov == Prov::Codex { "Codex" } else { "Claude" };
+    let mut c = String::from("@echo off\r\nchcp 65001 >nul\r\nsetlocal EnableDelayedExpansion\r\n");
+    c.push_str(&format!("title liquid-shell · Cuenta de {quien}\r\n"));
+    c.push_str(&format!("echo.\r\necho   Cuenta de {quien} para liquid-shell\r\necho   Carpeta: {d}\r\necho.\r\n"));
+    if accion != Accion::Sesion {
+        c.push_str("set \"NOMBRE=\"\r\nset /p \"NOMBRE=  Nombre para esta cuenta (p. ej. Personal o Trabajo): \"\r\n");
+        c.push_str(&format!("if defined NOMBRE (> \"{d}\\{NOMBRE_FILE}\" echo(!NOMBRE!)\r\n"));
+    }
+    if accion != Accion::Renombrar {
+        match prov {
+            Prov::Claude => {
+                // La cuenta de siempre usa la carpeta por defecto; las demás, la suya.
+                if dir != home().join(".claude") {
+                    c.push_str(&format!("set \"CLAUDE_CONFIG_DIR={d}\"\r\n"));
+                }
+                c.push_str("where claude >nul 2>nul || (echo. & echo   No encuentro Claude Code. Instálalo con:  npm install -g @anthropic-ai/claude-code & echo   y vuelve a pulsar el botón en liquid-shell. & goto fin)\r\n");
+                c.push_str("echo   Se abrirá el navegador para iniciar sesión en esta cuenta.\r\necho.\r\ncall claude auth login\r\n");
+            }
+            Prov::Codex => {
+                c.push_str(&format!("set \"CODEX_HOME={d}\"\r\n"));
+                // Que guarde la sesión en un archivo de su carpeta (no en el almacén de Windows),
+                // para que liquid-shell pueda leer sus límites.
+                c.push_str(&format!("if not exist \"{d}\\config.toml\" (> \"{d}\\config.toml\" echo cli_auth_credentials_store = \"file\")\r\n"));
+                c.push_str("where codex >nul 2>nul || (echo. & echo   No encuentro Codex. Instálalo con:  npm install -g @openai/codex & echo   y vuelve a pulsar el botón en liquid-shell. & goto fin)\r\n");
+                c.push_str("echo   Se abrirá el navegador para iniciar sesión en esta cuenta.\r\necho.\r\ncall codex login\r\n");
+            }
+        }
+    }
+    c.push_str(":fin\r\necho.\r\necho   Listo. liquid-shell lo verá en un minuto; ya puedes cerrar esta ventana.\r\npause >nul\r\n");
+    let script = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell").join("cuenta.cmd");
+    if let Some(p) = script.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    if std::fs::write(&script, c).is_ok() {
+        crate::apps::launch_with("cmd.exe", &format!("/c \"\"{}\"\"", script.display()));
+    }
+}
+
 fn codex_dir() -> PathBuf {
     std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex"))
 }
@@ -147,7 +226,9 @@ pub fn detectar() -> Vec<Cuenta> {
             .map(|e| e.path())
             .filter(|p| {
                 let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                (n.starts_with(".claude-") || n.starts_with(".claude_")) && p.is_dir() && p.join(".credentials.json").exists()
+                (n.starts_with(".claude-") || n.starts_with(".claude_"))
+                    && p.is_dir()
+                    && (p.join(".credentials.json").exists() || p.join(NOMBRE_FILE).exists())
             })
             .collect();
         otras.sort();
@@ -173,18 +254,40 @@ pub fn detectar() -> Vec<Cuenta> {
             (true, false) => format!("Plan {plan}"),
             (true, true) => dir.display().to_string(),
         };
-        let nombre = if principal { "Claude".to_string() } else if !email.is_empty() { format!("Claude · {}", email.split('@').next().unwrap_or("")) } else { "Claude (otra cuenta)".to_string() };
+        let nombre = nombre_propio(&dir).unwrap_or_else(|| {
+            if principal {
+                "Claude".to_string()
+            } else if !email.is_empty() {
+                format!("Claude · {}", email.split('@').next().unwrap_or(""))
+            } else {
+                "Claude (otra cuenta)".to_string()
+            }
+        });
         out.push(Cuenta { id, prov: Prov::Claude, dir, nombre, detalle, color: 0, visible: true, principal });
     }
-    let cx = codex_dir();
-    if cx.exists() {
-        let plan = json(&cx.join("auth.json")).and_then(|v| v.get("tokens").and_then(|t| t.get("id_token")).map(|_| "ChatGPT".to_string()));
+    // Codex: la de siempre (~/.codex o CODEX_HOME) y las añadidas desde liquid-shell (~/.codex-N).
+    let mut codex_dirs = vec![codex_dir()];
+    if let Ok(rd) = std::fs::read_dir(home()) {
+        let mut otras: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with(".codex-")))
+            .collect();
+        otras.sort();
+        codex_dirs.extend(otras);
+    }
+    for (k, cx) in codex_dirs.into_iter().enumerate() {
+        if !cx.exists() {
+            continue;
+        }
+        let sesion = cx.join("auth.json").exists();
+        let id = if k == 0 { "codex".to_string() } else { format!("codex:{}", cx.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) };
         out.push(Cuenta {
-            id: "codex".into(),
+            id,
             prov: Prov::Codex,
+            nombre: nombre_propio(&cx).unwrap_or_else(|| if k == 0 { "Codex".into() } else { "Codex (otra cuenta)".into() }),
+            detalle: if sesion { "Sesión iniciada".into() } else { "OpenAI".into() },
             dir: cx,
-            nombre: "Codex".into(),
-            detalle: plan.map(|p| format!("Sesión de {p}")).unwrap_or_else(|| "OpenAI".into()),
             color: 0,
             visible: true,
             principal: false,

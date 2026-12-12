@@ -34,7 +34,17 @@ pub enum Entry {
     Header(String),
     Item { id: usize, label: String, check: bool, danger: bool },
     Separator,
+    /// Título pequeño de una sección (Fijados, Recientes…).
+    Section(String),
+    /// Elemento de la lista de accesos: clic lo abre; la chincheta de la derecha lo fija o lo quita
+    /// (envía `id + JUMP_PIN`).
+    Jump { id: usize, label: String, pinned: bool, glyph: char },
 }
+
+/// Se suma al id de un elemento de la lista de accesos cuando se pulsa su chincheta.
+pub const JUMP_PIN: usize = 1000;
+/// Ancho de la zona de la chincheta (lógicos).
+const PIN_W: f32 = 30.0;
 
 struct State {
     hwnd: HWND,
@@ -45,6 +55,8 @@ struct State {
     hover: Option<usize>,
     scale: f32,
     tracking: bool,
+    /// El ratón está sobre la chincheta del elemento resaltado.
+    pin_hover: bool,
 }
 
 thread_local! {
@@ -54,7 +66,8 @@ thread_local! {
 fn entry_h(e: &Entry) -> f32 {
     match e {
         Entry::Header(_) => HEAD,
-        Entry::Item { .. } => ROW,
+        Entry::Item { .. } | Entry::Jump { .. } => ROW,
+        Entry::Section(_) => 24.0,
         Entry::Separator => SEP,
     }
 }
@@ -70,11 +83,17 @@ fn hit(st: &State, y: i32) -> Option<usize> {
     for (i, e) in st.entries.iter().enumerate() {
         let h = entry_h(e);
         if fy >= top && fy < top + h {
-            return matches!(e, Entry::Item { .. }).then_some(i);
+            return matches!(e, Entry::Item { .. } | Entry::Jump { .. }).then_some(i);
         }
         top += h;
     }
     None
+}
+
+/// ¿La X (píxeles de ventana) cae en la chincheta?
+fn on_pin(st: &State, x: i32) -> bool {
+    let (w, _) = st.glass.size();
+    (x as f32) >= w as f32 - (PAD + PIN_W) * st.scale
 }
 
 fn draw(st: &mut State) {
@@ -110,6 +129,41 @@ fn draw(st: &mut State) {
                         1.0,
                         None,
                     );
+                }
+                Entry::Section(t) => {
+                    brush.SetColor(&ink(0.50));
+                    if let Some(f) = st.text.format(11.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        st.text.draw(&rt, &f, t, D2D_RECT_F { left: row.left + 10.0 * s, top: row.top + 4.0 * s, ..row }, &brush);
+                    }
+                }
+                Entry::Jump { label, pinned, glyph, .. } => {
+                    let hover = st.hover == Some(i);
+                    if hover {
+                        brush.SetColor(&ink(0.13));
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
+                    }
+                    brush.SetColor(&ink(0.75));
+                    if let Some(f) = st.text.icons(13.0 * s) {
+                        st.text.draw(&rt, &f, &glyph.to_string(), D2D_RECT_F { left: row.left + 4.0 * s, right: row.left + 26.0 * s, ..row }, &brush);
+                    }
+                    brush.SetColor(&fg);
+                    if let Some(f) = st.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        st.text.draw(&rt, &f, label, D2D_RECT_F { left: row.left + 30.0 * s, right: row.right - PIN_W * s, ..row }, &brush);
+                    }
+                    // Chincheta: siempre en los fijados; en los demás, solo al pasar por encima.
+                    if *pinned || hover {
+                        let pr = D2D_RECT_F { left: row.right - PIN_W * s, ..row };
+                        if hover && st.pin_hover {
+                            brush.SetColor(&ink(0.14));
+                            let c = windows_numerics::Vector2 { X: (pr.left + pr.right) / 2.0, Y: (pr.top + pr.bottom) / 2.0 };
+                            rt.FillEllipse(&windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: c, radiusX: 12.0 * s, radiusY: 12.0 * s }, &brush);
+                        }
+                        brush.SetColor(&ink(if hover { 0.9 } else { 0.45 }));
+                        let g = if *pinned && hover && st.pin_hover { '\u{E77A}' } else { '\u{E718}' };
+                        if let Some(f) = st.text.icons(12.0 * s) {
+                            st.text.draw(&rt, &f, &g.to_string(), pr, &brush);
+                        }
+                    }
                 }
                 Entry::Item { label, check, danger, .. } => {
                     if st.hover == Some(i) {
@@ -148,6 +202,7 @@ fn close(st: &State) {
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+    let x = (lp.0 & 0xFFFF) as i16 as i32;
     let handled = MENU.with(|m| {
         let Ok(mut g) = m.try_borrow_mut() else { return None };
         let st = g.as_mut()?;
@@ -180,8 +235,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     st.tracking = true;
                 }
                 let h = hit(st, y);
-                if h != st.hover {
+                let ph = on_pin(st, x);
+                if h != st.hover || ph != st.pin_hover {
                     st.hover = h;
+                    st.pin_hover = ph;
                     draw(st);
                 }
                 Some(LRESULT(0))
@@ -194,7 +251,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             WM_LBUTTONUP => {
                 if let Some(i) = hit(st, y) {
-                    if let Entry::Item { id, .. } = st.entries[i] {
+                    let cmd = match st.entries[i] {
+                        Entry::Item { id, .. } => Some(id),
+                        Entry::Jump { id, .. } => Some(if on_pin(st, x) { id + JUMP_PIN } else { id }),
+                        _ => None,
+                    };
+                    if let Some(id) = cmd {
                         close(st);
                         unsafe {
                             let _ = PostMessageW(Some(st.owner), WM_MENU_CMD, WPARAM(id), LPARAM(0));
@@ -247,7 +309,7 @@ pub fn init(comp: &Comp, owner: HWND) -> windows::core::Result<()> {
             None,
         )?;
         let glass = GlassWindow::new(comp, hwnd, Color { A: 195, R: 20, G: 20, B: 24 })?;
-        let st = State { hwnd, owner, glass, text: Text::new()?, entries: Vec::new(), hover: None, scale: 1.0, tracking: false };
+        let st = State { hwnd, owner, glass, text: Text::new()?, entries: Vec::new(), hover: None, scale: 1.0, tracking: false, pin_hover: false };
         MENU.with(|m| *m.borrow_mut() = Some(st));
         Ok(())
     }
@@ -261,7 +323,9 @@ pub fn show(entries: Vec<Entry>, cx: i32, bottom: i32, scale: f32, mon_left: i32
         st.entries = entries;
         st.hover = None;
         st.scale = scale;
-        let w = (W * scale).round() as i32;
+        // Con lista de accesos, más ancho para que quepan nombres de carpetas y proyectos.
+        let wide = st.entries.iter().any(|e| matches!(e, Entry::Jump { .. }));
+        let w = ((if wide { 320.0 } else { W }) * scale).round() as i32;
         let h = (height(&st.entries) * scale).round() as i32;
         let x = (cx - w / 2).clamp(mon_left + 8, mon_right - w - 8);
         let _ = st.glass.resize(w, h, RADIUS * scale);
@@ -282,4 +346,9 @@ pub fn apply_theme() {
             }
         }
     });
+}
+
+/// ¿Está abierto el menú? (para no tapar con el texto emergente del dock)
+pub fn visible() -> bool {
+    MENU.with(|m| m.try_borrow().ok().and_then(|g| g.as_ref().map(|st| unsafe { IsWindowVisible(st.hwnd).as_bool() })).unwrap_or(false))
 }

@@ -18,6 +18,7 @@ mod cuenta;
 mod cuentas;
 mod medidor;
 mod icons;
+mod jumplist;
 mod media;
 mod menu;
 mod panel;
