@@ -73,6 +73,14 @@ Estructura:
 
 Configuración en `%APPDATA%\liquid-shell\`: `fijadas.txt` (apps fijadas; la primera vez se copian de la barra de Windows) y `orden.txt` (orden de los iconos).
 
+## Contribuir
+
+¿Te gusta? Dale una ⭐ al repositorio: ayuda a que más gente lo encuentre.
+
+- **Ideas o fallos**: abre un [issue](https://github.com/JesusLopezDAW/liquid-shell/issues) contando qué esperabas y qué pasó (con captura si es visual).
+- **Mejoras**: haz un fork, crea una rama y abre una pull request. Las reviso todas antes de aceptarlas.
+- Más detalles en [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Autor y licencia
 
 Creado por **JESUS LOPEZ DEV** ([JesusLopezDAW](https://github.com/JesusLopezDAW)). Licencia MIT.

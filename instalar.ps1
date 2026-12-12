@@ -213,4 +213,12 @@ Write-Host ' - Isla arriba: pasa el ratón para ver música, Claude, portapapele
 Write-Host ' - Elemento de Claude: Productividad y uso detallado.'
 Write-Host ' - Casilla de la bandeja: centro de control.'
 Write-Host ' - Para desinstalar: ' (Join-Path $destino 'desinstalar.ps1')
+Write-Host ''
+Write-Host ' ¿Te gusta liquid-shell? Dale una estrella en GitHub:' -ForegroundColor Yellow
+Write-Host '   https://github.com/JesusLopezDAW/liquid-shell' -ForegroundColor White
+Write-Host ' Ideas, mejoras o fallos: abre un issue o una pull request y la reviso.' -ForegroundColor Yellow
+Write-Host '   https://github.com/JesusLopezDAW/liquid-shell/issues' -ForegroundColor White
 Write-Host '======================================================' -ForegroundColor DarkCyan
+if (-not $SinPreguntas -and (Pregunta 'Abrir la página del proyecto en GitHub?' $false)) {
+    Start-Process 'https://github.com/JesusLopezDAW/liquid-shell'
+}
