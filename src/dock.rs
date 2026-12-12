@@ -1341,7 +1341,7 @@ impl Dock {
                     .fold(0.0f32, f32::max)
             })
             .unwrap_or(0.0);
-        left.max(PANEL_PAD + 32.0 + 66.0 + right + PANEL_PAD)
+        left.max(PANEL_PAD + 32.0 + 66.0 + 8.0 + right + PANEL_PAD)
     }
 
     fn panel_size(&mut self, kind: PanelKind) -> (f32, f32) {
@@ -1699,6 +1699,8 @@ impl Dock {
             }
             y += 50.0 + 16.0;
             let palette = [0xE8825A, 0x7AA2F7, 0x5FD68A, 0xC792EA, 0xFFB347];
+            self.label(&rt, &brush, "Solo Claude Code en este PC (sin chats ni otros equipos)", drow(y - 10.0, 14.0), 10.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            y += 8.0;
             for (head, list) in [("En qué proyectos", &day.projects), ("Con qué modelos", &day.models)] {
                 self.label(&rt, &brush, head, drow(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                 y += 20.0;
