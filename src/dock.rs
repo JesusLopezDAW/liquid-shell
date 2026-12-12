@@ -106,6 +106,13 @@ enum Hit {
     Notifications,
     Device(usize),
     Session(usize),
+    Wifi,
+    Bluetooth,
+    Network,
+    Settings,
+    DarkMode,
+    CaptureShot,
+    BrightBar,
     Day(usize),
     ProdDetail,
     ProdOpenClaude,
@@ -215,6 +222,10 @@ pub struct Dock {
     volume: Option<(f32, bool)>,
     vol_drag: bool,
     devices: Vec<crate::audio::Device>,
+    control_shared: crate::control::Shared,
+    control: crate::control::State,
+    bright_drag: bool,
+    bright_sent: Instant,
     // Panel de Claude: animación al abrir y día elegido en la gráfica
     panel_anim: f32,
     detail_anim: f32,
@@ -297,6 +308,10 @@ impl Dock {
             volume: None,
             vol_drag: false,
             devices: Vec::new(),
+            control_shared: Default::default(),
+            control: Default::default(),
+            bright_drag: false,
+            bright_sent: Instant::now(),
             panel_anim: 1.0,
             detail_anim: 1.0,
             sel_day: 6,
@@ -832,7 +847,7 @@ impl Dock {
             },
             Kind::Tray => {
                 let n = self.tray.len();
-                format!("Bandeja del sistema · {n} {}", if n == 1 { "icono" } else { "iconos" })
+                format!("Centro de control · {n} {} en segundo plano", if n == 1 { "app" } else { "apps" })
             }
             Kind::System => format!(
                 "CPU: {:.0} %\nRAM: {:.1} GB de {:.0} GB ({:.0} %)",
@@ -1315,7 +1330,14 @@ impl Dock {
         // Derecha: el día con más filas, para que el panel no cambie de alto al cambiar de día.
         let rows = |l: usize| l.max(1) as f32 * 32.0 + 20.0 + 10.0;
         let right = u
-            .map(|u| u.day_detail.iter().map(|d| rows(d.projects.len()) + rows(d.models.len())).fold(0.0f32, f32::max))
+            .map(|u| {
+                u.day_detail
+                    .iter()
+                    .chain(u.plan_days.iter())
+                    .chain(std::iter::once(&u.plan_total))
+                    .map(|d| rows(d.projects.len()) + rows(d.models.len()))
+                    .fold(0.0f32, f32::max)
+            })
             .unwrap_or(0.0);
         left.max(PANEL_PAD + 32.0 + 66.0 + right + PANEL_PAD)
     }
@@ -1327,8 +1349,8 @@ impl Dock {
             PanelKind::Media => (MEDIA_W, MEDIA_H),
             PanelKind::Tray => {
                 let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
-                let devs = if self.devices.len() > 1 { 22.0 + self.devices.len() as f32 * 30.0 + 10.0 } else { 0.0 };
-                (TRAY_W, PANEL_PAD + 24.0 + rows * TRAY_CELL + 24.0 + 12.0 + 32.0 + 14.0 + devs + 34.0 + PANEL_PAD)
+                let _ = rows;
+                (TRAY_W, self.control_height())
             }
         }
     }
@@ -1349,6 +1371,7 @@ impl Dock {
         if kind == PanelKind::Tray {
             self.volume = crate::audio::get();
             self.devices = crate::audio::outputs();
+            crate::control::refresh(self.hwnd, self.control_shared.clone());
         }
         let s = self.scale_dpi;
         let mut wr = RECT::default();
@@ -1365,7 +1388,12 @@ impl Dock {
         let y = wr.top + (HEAD * s) as i32 - h - (10.0 * s) as i32;
         self.panel.show(x, y, w, h, PANEL_RADIUS * s);
         if kind == PanelKind::Claude {
-            self.sel_day = 6;
+            // Por defecto, el tramo en curso de la semana del plan (o hoy).
+            self.sel_day = self
+                .claude
+                .as_ref()
+                .and_then(|u| u.plan_days.iter().position(|d| d.current))
+                .unwrap_or(6);
             self.panel_anim = 0.0;
             self.detail_anim = 0.0;
             self.panel_anim_start();
@@ -1519,7 +1547,11 @@ impl Dock {
             let stats = [
                 (claude::fmt_tokens(usage.today_tokens), "tokens hoy"),
                 (usage.today_msgs.to_string(), "respuestas hoy"),
-                (claude::fmt_tokens(usage.week_tokens), "tokens 7 días"),
+                if usage.plan_days.len() == 7 {
+                    (claude::fmt_tokens(usage.plan_total.tokens), "tokens semana")
+                } else {
+                    (claude::fmt_tokens(usage.week_tokens), "tokens 7 días")
+                },
             ];
             for (i, (val, name)) in stats.iter().enumerate() {
                 let x0 = l + (col_w + gap) * i as f32;
@@ -1531,37 +1563,57 @@ impl Dock {
             }
             y += 54.0 + 16.0;
 
-            // Gráfica de 7 días: cada barra se puede pulsar.
-            self.label(&rt, &brush, "Últimos 7 días", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-            self.label(&rt, &brush, "pulsa un día", row(y, 16.0), 10.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            // Gráfica de la semana del plan (del último reinicio semanal al siguiente).
+            // Cada barra se puede pulsar; "Toda la semana" junta los 7 tramos.
+            let plan = usage.plan_days.len() == 7;
+            let bars: Vec<claude::Day> = if plan { usage.plan_days.clone() } else { usage.day_detail.clone() };
+            let title = if plan { "Semana del plan" } else { "Últimos 7 días" };
+            self.label(&rt, &brush, title, row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            let chip = D2D_RECT_F { left: r - 108.0 * s, top: (y - 3.0) * s, right: r, bottom: (y + 17.0) * s };
+            self.hits.push((chip, Hit::Day(7)));
+            let week_sel = self.sel_day == 7;
+            brush.SetColor(&if week_sel { hex(0xE8825A, 1.0) } else { color(1.0, 1.0, 1.0, if self.panel_hover == Some(Hit::Day(7)) { 0.18 } else { 0.10 }) });
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: chip, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+            self.label(&rt, &brush, "Toda la semana", chip, 10.5, 600, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
             let chart_top = y + 22.0;
             let chart_h = 46.0;
-            let days = if usage.days.len() == 7 { usage.days.clone() } else { vec![0; 7] };
-            let max = days.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let max = bars.iter().map(|d| d.tokens).max().unwrap_or(0).max(1) as f32;
             let letters = ["D", "L", "M", "X", "J", "V", "S"];
             let slot = (r - l) / 7.0;
-            for (i, t) in days.iter().enumerate() {
+            for (i, d) in bars.iter().enumerate().take(7) {
                 let x0 = l + slot * i as f32 + 5.0 * s;
                 let x1 = l + slot * (i as f32 + 1.0) - 5.0 * s;
                 // Las barras crecen escalonadas, de izquierda a derecha.
                 let k = ease_out(((self.panel_anim * 1.4) - i as f32 * 0.06).clamp(0.0, 1.0));
-                let bh = ((*t as f32 / max) * chart_h * k).max(3.0);
+                let bh = ((d.tokens as f32 / max) * chart_h * k).max(3.0);
                 let bar = D2D_RECT_F { left: x0, top: (chart_top + chart_h - bh) * s, right: x1, bottom: (chart_top + chart_h) * s };
-                let hit = D2D_RECT_F { left: x0 - 4.0 * s, top: chart_top * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
-                self.hits.push((hit, Hit::Day(i)));
-                let selected = self.sel_day == i;
+                let selected = self.sel_day == i || week_sel;
                 let hover = self.panel_hover == Some(Hit::Day(i));
-                brush.SetColor(&if selected {
-                    hex(0xE8825A, 1.0)
-                } else if hover {
-                    color(1.0, 1.0, 1.0, 0.40)
+                if d.future {
+                    // Lo que queda de semana: hueco discontinuo, sin pulsar.
+                    let ghost = D2D_RECT_F { top: (chart_top + chart_h - 10.0) * s, ..bar };
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.18));
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ghost, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush, 1.0 * s, None);
                 } else {
-                    color(1.0, 1.0, 1.0, 0.22)
-                });
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush);
-                let dow = (self.clock.dow as usize + 7 - (6 - i)) % 7;
+                    let hit = D2D_RECT_F { left: x0 - 4.0 * s, top: chart_top * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
+                    self.hits.push((hit, Hit::Day(i)));
+                    brush.SetColor(&if selected {
+                        hex(0xE8825A, 1.0)
+                    } else if hover {
+                        color(1.0, 1.0, 1.0, 0.40)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.22)
+                    });
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush);
+                }
+                let letter = if plan { d.dow.clone() } else { letters[(self.clock.dow as usize + 7 - (6 - i)) % 7].to_string() };
                 let lr = D2D_RECT_F { left: x0 - 4.0 * s, top: (chart_top + chart_h + 3.0) * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
-                self.label(&rt, &brush, letters[dow], lr, 10.0, if selected { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, if selected { fg } else { muted });
+                let lc = if d.future { color(1.0, 1.0, 1.0, 0.30) } else if self.sel_day == i { fg } else { muted };
+                self.label(&rt, &brush, &letter, lr, 10.0, if self.sel_day == i || d.current { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, lc);
+                if d.current {
+                    brush.SetColor(&hex(0xE8825A, 1.0));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: (x0 + x1) / 2.0, Y: (chart_top + chart_h + 20.0) * s }, radiusX: 1.6 * s, radiusY: 1.6 * s }, &brush);
+                }
             }
             y += 86.0 + 14.0;
             let credits = usage.credits.clone().unwrap_or_else(|| "Créditos extra: sin datos".into());
@@ -1574,17 +1626,42 @@ impl Dock {
             rt.FillRectangle(&D2D_RECT_F { left: (PANEL_W - 3.0) * s, top: PANEL_PAD * s, right: (PANEL_W - 2.0) * s, bottom: ph as f32 - PANEL_PAD * s }, &brush);
             let drow = |y: f32, h: f32| D2D_RECT_F { left: dl, top: y * s, right: dr, bottom: (y + h) * s };
             let mut y = PANEL_PAD;
-            let day = usage.day_detail.get(self.sel_day).cloned().unwrap_or_default();
-            let dow = (self.clock.dow as usize + 7 - (6 - self.sel_day.min(6))) % 7;
+            let plan = usage.plan_days.len() == 7;
             let names = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
             let months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-            let date_txt = {
-                let p: Vec<&str> = day.date.split('-').collect();
-                let m = p.get(1).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12);
-                let d = p.get(2).and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
-                format!("{} {d} {}", names[dow], months[m - 1])
+            let fmt_date = |date: &str| -> (String, usize) {
+                let p: Vec<&str> = date.split('-').collect();
+                let y = p.first().and_then(|v| v.parse::<i32>().ok()).unwrap_or(2000);
+                let m = p.get(1).and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12);
+                let d = p.get(2).and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+                // Día de la semana (Zeller simplificado; 0 = domingo).
+                let (yy, mm) = if m < 3 { (y - 1, m as i32 + 12) } else { (y, m as i32) };
+                let k = yy % 100;
+                let j = yy / 100;
+                let h = (d as i32 + (13 * (mm + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
+                let dow = ((h + 6) % 7) as usize;
+                (format!("{d} {}", months[m - 1]), dow)
             };
-            let title = if self.sel_day == 6 { "Hoy".to_string() } else if self.sel_day == 5 { "Ayer".to_string() } else { "Detalle del día".to_string() };
+            let hour = usage.week.as_ref().and_then(|w| w.resets.split(' ').nth(1).map(String::from)).unwrap_or_default();
+            let (day, title, date_txt) = if self.sel_day == 7 && plan {
+                let first = fmt_date(&usage.plan_days[0].date).0;
+                let until = usage.week.as_ref().map(|w| w.resets.clone()).unwrap_or_default();
+                (usage.plan_total.clone(), "Toda la semana".to_string(), format!("{first} → {until}"))
+            } else if plan {
+                let d = usage.plan_days.get(self.sel_day.min(6)).cloned().unwrap_or_default();
+                let (dt, dow) = fmt_date(&d.date);
+                let t = if d.current { "Tramo en curso".to_string() } else {
+                    let n = names[dow];
+                    n[..1].to_uppercase() + &n[1..]
+                };
+                let sub = if hour.is_empty() { dt } else { format!("{dt} · desde {hour}") };
+                (d, t, sub)
+            } else {
+                let d = usage.day_detail.get(self.sel_day.min(6)).cloned().unwrap_or_default();
+                let (dt, dow) = fmt_date(&d.date);
+                let t = if self.sel_day == 6 { "Hoy".to_string() } else if self.sel_day == 5 { "Ayer".to_string() } else { "Detalle del día".to_string() };
+                (d, t, format!("{} {dt}", names[dow]))
+            };
             self.label(&rt, &brush, &title, drow(y, 22.0), 16.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             self.label(&rt, &brush, &date_txt, drow(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             y += 32.0;
@@ -1635,9 +1712,12 @@ impl Dock {
 
 const MEDIA_W: f32 = 328.0;
 const MEDIA_H: f32 = 232.0;
-const TRAY_W: f32 = 296.0;
-const TRAY_COLS: usize = 6;
+const TRAY_W: f32 = 360.0;
+const TRAY_COLS: usize = 7;
 const TRAY_CELL: f32 = 42.0;
+/// Centro de control: alto del bloque Wi-Fi/Bluetooth/música y separación entre tarjetas.
+const CC_TOP: f32 = 132.0;
+const CC_GAP: f32 = 10.0;
 
 fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
@@ -1891,6 +1971,23 @@ impl Dock {
         let _ = self.panel.glass.end();
     }
 
+    /// Alto del centro de control (lógicos).
+    fn control_height(&self) -> f32 {
+        let mut h = PANEL_PAD + 30.0 + CC_TOP + CC_GAP + 56.0 + CC_GAP;
+        if self.control.brightness.is_some() {
+            h += 64.0 + CC_GAP;
+        }
+        h += 64.0;
+        if self.devices.len() > 1 {
+            h += 6.0 + self.devices.len() as f32 * 30.0;
+        }
+        h += CC_GAP;
+        let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
+        h += 30.0 + rows * TRAY_CELL + 24.0;
+        h + PANEL_PAD
+    }
+
+    /// Centro de control: tarjetas de Wi-Fi, Bluetooth, música, accesos, brillo, sonido y bandeja.
     fn draw_tray_panel(&mut self) {
         let (pw, ph) = self.panel.glass.size();
         let Ok(dc) = self.panel.glass.begin() else { return };
@@ -1898,115 +1995,229 @@ impl Dock {
         let s = self.scale_dpi;
         let fg = color(0.97, 0.97, 0.98, 1.0);
         let muted = color(0.97, 0.97, 0.98, 0.58);
+        let blue = hex(0x0A84FF, 1.0);
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        let gap = CC_GAP * s;
         let icons = self.tray.clone();
+        let st = self.control.clone();
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
             let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
+            let card = |rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, hover: bool| {
+                brush.SetColor(&color(1.0, 1.0, 1.0, if hover { 0.15 } else { 0.08 }));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 14.0 * s, radiusY: 14.0 * s }, brush);
+            };
             let mut y = PANEL_PAD * s;
-            self.label(&rt, &brush, "Bandeja del sistema", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 20.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            y += 24.0 * s;
+            self.label(&rt, &brush, "Centro de control", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s }, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            y += 30.0 * s;
 
-            // Rejilla de iconos
-            let cell = TRAY_CELL * s;
-            let grid_w = cell * TRAY_COLS as f32;
-            let gx = (pw as f32 - grid_w) / 2.0;
-            for (n, ic) in icons.iter().enumerate() {
-                let (col, row) = (n % TRAY_COLS, n / TRAY_COLS);
-                let cr = D2D_RECT_F { left: gx + col as f32 * cell + 2.0 * s, top: y + row as f32 * cell + 2.0 * s, right: gx + (col + 1) as f32 * cell - 2.0 * s, bottom: y + (row + 1) as f32 * cell - 2.0 * s };
-                self.hits.push((cr, Hit::Tray(n)));
-                self.hover_fill(&rt, &brush, Hit::Tray(n), cr, 10.0 * s);
-                if let Some(b) = self.tray_bitmap(&rt, ic) {
-                    let c = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
-                    let half = 10.0 * s;
-                    let ir = snap(D2D_RECT_F { left: c.0 - half, top: c.1 - half, right: c.0 + half, bottom: c.1 + half });
-                    dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            // --- Wi-Fi y Bluetooth (izquierda) + Ahora suena (derecha) ---
+            let half = (r - l - gap) / 2.0;
+            let rh = (CC_TOP * s - gap) / 2.0;
+            // Sin adaptador Wi-Fi: tarjeta de red (cable). Sin Bluetooth: Configuración.
+            let first = if st.wifi.is_some() || !st.loaded {
+                (Hit::Wifi, '\u{E701}', "Wi-Fi", st.wifi, if st.network_wifi { st.network.clone() } else { None })
+            } else {
+                let connected = st.network.is_some();
+                (Hit::Network, '\u{E839}', "Red", Some(connected), Some(if connected { "Ethernet · conectado".to_string() } else { "Sin conexión".to_string() }))
+            };
+            let second = if st.bluetooth.is_some() || !st.loaded {
+                (Hit::Bluetooth, '\u{E702}', "Bluetooth", st.bluetooth, None)
+            } else {
+                (Hit::Settings, '\u{E713}', "Configuración", Some(false), Some("Ajustes de Windows".to_string()))
+            };
+            let radios = [first, second];
+            for (n, (h, g, name, state, net)) in radios.into_iter().enumerate() {
+                let rc = D2D_RECT_F { left: l, top: y + n as f32 * (rh + gap), right: l + half, bottom: y + n as f32 * (rh + gap) + rh };
+                self.hits.push((rc, h));
+                card(&rt, &brush, rc, self.panel_hover == Some(h));
+                let on = state == Some(true);
+                let c = Vector2 { X: rc.left + 26.0 * s, Y: (rc.top + rc.bottom) / 2.0 };
+                brush.SetColor(&if on { blue } else { color(1.0, 1.0, 1.0, 0.16) });
+                rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 16.0 * s, radiusY: 16.0 * s }, &brush);
+                brush.SetColor(&fg);
+                self.glyph(&rt, &brush, g, D2D_RECT_F { left: c.X - 16.0 * s, top: c.Y - 16.0 * s, right: c.X + 16.0 * s, bottom: c.Y + 16.0 * s }, 14.0 * s);
+                let tx = rc.left + 50.0 * s;
+                self.label(&rt, &brush, name, D2D_RECT_F { left: tx, top: c.Y - 17.0 * s, right: rc.right - 8.0 * s, bottom: c.Y + 1.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                let sub = match (state, net) {
+                    (None, _) if !st.loaded => "…".to_string(),
+                    (None, _) => "No disponible".to_string(),
+                    (Some(false), Some(n)) if h == Hit::Settings => n,
+                    (Some(false), _) => "Desactivado".to_string(),
+                    (Some(true), Some(n)) => n,
+                    (Some(true), None) => "Activado".to_string(),
+                };
+                if let Some(f) = self.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                    brush.SetColor(&muted);
+                    self.text.draw(&rt, &f, &sub, D2D_RECT_F { left: tx, top: c.Y, right: rc.right - 8.0 * s, bottom: c.Y + 16.0 * s }, &brush);
                 }
             }
-            if icons.is_empty() {
-                self.label(&rt, &brush, "Ninguna app tiene iconos en la bandeja", D2D_RECT_F { left: l, top: y, right: r, bottom: y + cell }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            // Ahora suena
+            let mc = D2D_RECT_F { left: l + half + gap, top: y, right: r, bottom: y + CC_TOP * s };
+            card(&rt, &brush, mc, false);
+            match self.media.clone() {
+                Some(m) => {
+                    let art = 40.0 * s;
+                    let ar = D2D_RECT_F { left: mc.left + 12.0 * s, top: mc.top + 12.0 * s, right: mc.left + 12.0 * s + art, bottom: mc.top + 12.0 * s + art };
+                    match self.media_bitmap(&rt) {
+                        Some(b) => fill_image(&dc, &b, ar, 9.0 * s, 1.0),
+                        None => {
+                            brush.SetColor(&hex(0xE8825A, 1.0));
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ar, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
+                        }
+                    }
+                    self.hits.push((ar, Hit::MediaOpen));
+                    let tr = D2D_RECT_F { left: mc.left + 12.0 * s, top: ar.bottom + 6.0 * s, right: mc.right - 10.0 * s, bottom: ar.bottom + 22.0 * s };
+                    if let Some(f) = self.text.line(12.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&fg);
+                        self.text.draw(&rt, &f, &m.title, tr, &brush);
+                    }
+                    if let Some(f) = self.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&muted);
+                        self.text.draw(&rt, &f, &m.artist, D2D_RECT_F { top: tr.bottom - 2.0 * s, bottom: tr.bottom + 14.0 * s, ..tr }, &brush);
+                    }
+                    let cy = mc.bottom - 18.0 * s;
+                    let cx = (mc.left + mc.right) / 2.0;
+                    for (h, dx, g, sz) in [(Hit::MediaPrev, -38.0, '\u{E892}', 12.0), (Hit::MediaPlay, 0.0, if m.playing { '\u{E769}' } else { '\u{E768}' }, 15.0), (Hit::MediaNext, 38.0, '\u{E893}', 12.0)] {
+                        let br = D2D_RECT_F { left: cx + dx * s - 15.0 * s, top: cy - 14.0 * s, right: cx + dx * s + 15.0 * s, bottom: cy + 14.0 * s };
+                        self.hits.push((br, h));
+                        if self.panel_hover == Some(h) {
+                            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 14.0 * s, radiusY: 14.0 * s }, &brush);
+                        }
+                        brush.SetColor(&fg);
+                        self.glyph(&rt, &brush, g, br, sz * s);
+                    }
+                }
+                None => {
+                    brush.SetColor(&muted);
+                    self.glyph(&rt, &brush, '\u{EC4F}', D2D_RECT_F { bottom: mc.top + 70.0 * s, ..mc }, 26.0 * s);
+                    self.label(&rt, &brush, "Nada sonando", D2D_RECT_F { top: mc.top + 72.0 * s, bottom: mc.top + 92.0 * s, ..mc }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+                }
             }
-            y += icons.len().div_ceil(TRAY_COLS).max(1) as f32 * cell;
-            // Nombre del icono bajo el ratón
-            let tip = match self.panel_hover {
-                Some(Hit::Tray(n)) => icons.get(n).map(|i| i.tip.lines().next().unwrap_or("").to_string()).unwrap_or_default(),
-                _ => "Clic: abrir  ·  clic derecho: opciones".to_string(),
-            };
-            if let Some(f) = self.text.line(11.5 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
-                brush.SetColor(&muted);
-                self.text.draw(&rt, &f, &tip, D2D_RECT_F { left: l, top: y + 2.0 * s, right: r, bottom: y + 22.0 * s }, &brush);
-            }
-            y += 24.0 * s;
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.10));
-            rt.FillRectangle(&D2D_RECT_F { left: l, top: y + 5.0 * s, right: r, bottom: y + 6.0 * s }, &brush);
-            y += 12.0 * s;
+            y += CC_TOP * s + gap;
 
-            // Volumen
-            let (vol, muted_on) = self.volume.unwrap_or((0.0, false));
-            let mute_r = D2D_RECT_F { left: l, top: y, right: l + 32.0 * s, bottom: y + 32.0 * s };
-            self.hits.push((mute_r, Hit::VolMute));
-            self.hover_fill(&rt, &brush, Hit::VolMute, mute_r, 8.0 * s);
+            // --- Accesos: modo oscuro, captura, notificaciones ---
+            let sq = 56.0 * s;
+            let buttons = [
+                (Hit::DarkMode, '\u{E793}', st.dark, l, l + sq),
+                (Hit::CaptureShot, '\u{E722}', false, l + sq + gap, l + 2.0 * sq + gap),
+            ];
+            for (h, g, on, x0, x1) in buttons {
+                let rc = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + sq };
+                self.hits.push((rc, h));
+                if on {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.92));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 28.0 * s, radiusY: 28.0 * s }, &brush);
+                    brush.SetColor(&color(0.05, 0.05, 0.06, 1.0));
+                } else {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.18 } else { 0.10 }));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 28.0 * s, radiusY: 28.0 * s }, &brush);
+                    brush.SetColor(&fg);
+                }
+                self.glyph(&rt, &brush, g, rc, 17.0 * s);
+            }
+            let nr = D2D_RECT_F { left: l + 2.0 * (sq + gap), top: y, right: r, bottom: y + sq };
+            self.hits.push((nr, Hit::Notifications));
+            card(&rt, &brush, nr, self.panel_hover == Some(Hit::Notifications));
             brush.SetColor(&fg);
-            let g = if muted_on || vol <= 0.001 { '\u{E74F}' } else if vol < 0.34 { '\u{E993}' } else if vol < 0.67 { '\u{E994}' } else { '\u{E995}' };
-            self.glyph(&rt, &brush, g, mute_r, 16.0 * s);
-            let bar_l = l + 42.0 * s;
-            let bar_r = r - 44.0 * s;
-            let bar_hit = D2D_RECT_F { left: bar_l - 6.0 * s, top: y, right: bar_r + 6.0 * s, bottom: y + 32.0 * s };
-            self.hits.push((bar_hit, Hit::VolBar));
-            let ty = y + 14.0 * s;
-            let track = D2D_RECT_F { left: bar_l, top: ty, right: bar_r, bottom: ty + 5.0 * s };
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
-            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.5 * s, radiusY: 2.5 * s }, &brush);
-            let fx = bar_l + (bar_r - bar_l) * vol;
-            brush.SetColor(&if muted_on { muted } else { fg });
-            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: fx.max(bar_l + 5.0 * s), ..track }, radiusX: 2.5 * s, radiusY: 2.5 * s }, &brush);
-            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: fx, Y: ty + 2.5 * s }, radiusX: 7.0 * s, radiusY: 7.0 * s }, &brush);
-            let pct = if muted_on { "Mudo".to_string() } else { format!("{:.0} %", vol * 100.0) };
-            self.label(&rt, &brush, &pct, D2D_RECT_F { left: bar_r + 8.0 * s, top: y, right: r, bottom: y + 32.0 * s }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
-            y += 32.0 * s + 14.0 * s;
+            self.glyph(&rt, &brush, '\u{EA8F}', D2D_RECT_F { left: nr.left + 10.0 * s, right: nr.left + 40.0 * s, ..nr }, 15.0 * s);
+            self.label(&rt, &brush, "Notificaciones", D2D_RECT_F { left: nr.left + 42.0 * s, right: nr.right - 8.0 * s, ..nr }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            y += sq + gap;
 
-            // Salida de sonido (solo si hay más de una)
+            // --- Deslizador dentro de una tarjeta ---
+            let slider = |this: &mut Dock, y: f32, title: &str, val: f32, dim: bool, bar: Hit, left_g: (Hit, char), right_g: char| {
+                let rc = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 64.0 * s };
+                card(&rt, &brush, rc, false);
+                this.label(&rt, &brush, title, D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + 8.0 * s, right: rc.right - 14.0 * s, bottom: rc.top + 26.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                let pct = format!("{:.0} %", val * 100.0);
+                this.label(&rt, &brush, &pct, D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + 8.0 * s, right: rc.right - 14.0 * s, bottom: rc.top + 26.0 * s }, 11.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+                let cy = rc.top + 44.0 * s;
+                let gl = D2D_RECT_F { left: rc.left + 6.0 * s, top: cy - 12.0 * s, right: rc.left + 32.0 * s, bottom: cy + 12.0 * s };
+                this.hits.push((gl, left_g.0));
+                brush.SetColor(&fg);
+                this.glyph(&rt, &brush, left_g.1, gl, 12.0 * s);
+                this.glyph(&rt, &brush, right_g, D2D_RECT_F { left: rc.right - 32.0 * s, top: cy - 12.0 * s, right: rc.right - 6.0 * s, bottom: cy + 12.0 * s }, 14.0 * s);
+                let (a, b) = (rc.left + 38.0 * s, rc.right - 38.0 * s);
+                this.hits.push((D2D_RECT_F { left: a - 6.0 * s, top: cy - 14.0 * s, right: b + 6.0 * s, bottom: cy + 14.0 * s }, bar));
+                let track = D2D_RECT_F { left: a, top: cy - 3.0 * s, right: b, bottom: cy + 3.0 * s };
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
+                let fx = a + (b - a) * val.clamp(0.0, 1.0);
+                brush.SetColor(&if dim { muted } else { fg });
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: fx.max(a + 6.0 * s), ..track }, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: fx, Y: cy }, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
+                brush.SetColor(&color(0.0, 0.0, 0.0, 0.18));
+                rt.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: fx, Y: cy }, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush, 0.8 * s, None);
+            };
+            if let Some(b) = st.brightness {
+                slider(self, y, "Pantalla", b as f32 / 100.0, false, Hit::BrightBar, (Hit::BrightBar, '\u{E706}'), '\u{E706}');
+                y += 64.0 * s + gap;
+            }
+            let (vol, muted_on) = self.volume.unwrap_or((0.0, false));
+            let g = if muted_on || vol <= 0.001 { '\u{E74F}' } else if vol < 0.34 { '\u{E993}' } else if vol < 0.67 { '\u{E994}' } else { '\u{E995}' };
+            slider(self, y, "Sonido", vol, muted_on, Hit::VolBar, (Hit::VolMute, g), '\u{E995}');
+            y += 64.0 * s;
+            // Salidas de sonido (si hay más de una)
             if self.devices.len() > 1 {
-                self.label(&rt, &brush, "Salida de sonido", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 16.0 * s }, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-                y += 22.0 * s;
+                y += 6.0 * s;
                 let devs: Vec<(String, bool)> = self.devices.iter().map(|d| (d.name.clone(), d.default)).collect();
                 for (n, (name, def)) in devs.iter().enumerate() {
-                    let row = D2D_RECT_F { left: l - 6.0 * s, top: y, right: r + 6.0 * s, bottom: y + 28.0 * s };
+                    let row = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 28.0 * s };
                     self.hits.push((row, Hit::Device(n)));
-                    let base = if *def { 0.10 } else { 0.0 };
-                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(Hit::Device(n)) { base + 0.08 } else { base }));
-                    if base > 0.0 || self.panel_hover == Some(Hit::Device(n)) {
-                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
-                    }
-                    if *def {
-                        brush.SetColor(&hex(0x5FD68A, 1.0));
-                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: row.left + 3.0 * s, top: row.top + 8.0 * s, right: row.left + 6.0 * s, bottom: row.bottom - 8.0 * s }, radiusX: 1.5 * s, radiusY: 1.5 * s }, &brush);
+                    let hover = self.panel_hover == Some(Hit::Device(n));
+                    if *def || hover {
+                        brush.SetColor(&color(1.0, 1.0, 1.0, if *def { 0.10 } else { 0.06 } + if hover { 0.06 } else { 0.0 }));
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
                     }
                     let low = name.to_lowercase();
                     let g = if low.contains("auricular") || low.contains("headphone") || low.contains("headset") { '\u{E7F6}' } else if low.contains("hdmi") || low.contains("display") || low.contains("monitor") { '\u{E7F4}' } else { '\u{E7F5}' };
-                    brush.SetColor(&fg);
-                    self.glyph(&rt, &brush, g, D2D_RECT_F { left: row.left + 10.0 * s, right: row.left + 32.0 * s, ..row }, 13.0 * s);
+                    brush.SetColor(&if *def { blue } else { fg });
+                    self.glyph(&rt, &brush, g, D2D_RECT_F { left: row.left + 8.0 * s, right: row.left + 30.0 * s, ..row }, 13.0 * s);
                     if let Some(f) = self.text.line(12.0 * s, if *def { 600 } else { 500 }, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&fg);
                         self.text.draw(&rt, &f, name, D2D_RECT_F { left: row.left + 36.0 * s, right: row.right - 8.0 * s, ..row }, &brush);
                     }
                     y += 30.0 * s;
                 }
-                y += 10.0 * s;
             }
+            y += gap;
 
-            // Accesos: ajustes rápidos (Wi-Fi, Bluetooth...) y notificaciones
-            let half = (r - l - 8.0 * s) / 2.0;
-            for (n, (h, g, txt)) in [(Hit::QuickSettings, '\u{E701}', "Ajustes rápidos"), (Hit::Notifications, '\u{EA8F}', "Notificaciones")].into_iter().enumerate() {
-                let x0 = l + n as f32 * (half + 8.0 * s);
-                let br = D2D_RECT_F { left: x0, top: y, right: x0 + half, bottom: y + 34.0 * s };
-                self.hits.push((br, h));
-                brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.16 } else { 0.08 }));
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
-                brush.SetColor(&fg);
-                self.glyph(&rt, &brush, g, D2D_RECT_F { left: x0 + 6.0 * s, right: x0 + 30.0 * s, ..br }, 13.0 * s);
-                self.label(&rt, &brush, txt, D2D_RECT_F { left: x0 + 30.0 * s, right: x0 + half - 6.0 * s, ..br }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            // --- Bandeja ---
+            let rows = icons.len().div_ceil(TRAY_COLS).max(1) as f32;
+            let tc = D2D_RECT_F { left: l, top: y, right: r, bottom: y + (30.0 + rows * TRAY_CELL + 24.0 - 4.0) * s };
+            card(&rt, &brush, tc, false);
+            self.label(&rt, &brush, "Apps en segundo plano", D2D_RECT_F { left: tc.left + 14.0 * s, top: tc.top + 8.0 * s, right: tc.right - 14.0 * s, bottom: tc.top + 26.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let cell = TRAY_CELL * s;
+            let gx = tc.left + ((tc.right - tc.left) - cell * TRAY_COLS as f32) / 2.0;
+            let gy = tc.top + 30.0 * s;
+            for (n, ic) in icons.iter().enumerate() {
+                let (col, row) = (n % TRAY_COLS, n / TRAY_COLS);
+                let cr = D2D_RECT_F { left: gx + col as f32 * cell + 3.0 * s, top: gy + row as f32 * cell + 3.0 * s, right: gx + (col + 1) as f32 * cell - 3.0 * s, bottom: gy + (row + 1) as f32 * cell - 3.0 * s };
+                self.hits.push((cr, Hit::Tray(n)));
+                if self.panel_hover == Some(Hit::Tray(n)) {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                }
+                if let Some(b) = self.tray_bitmap(&rt, ic) {
+                    let c = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
+                    let hh = 10.0 * s;
+                    let ir = snap(D2D_RECT_F { left: c.0 - hh, top: c.1 - hh, right: c.0 + hh, bottom: c.1 + hh });
+                    dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+            }
+            if icons.is_empty() {
+                self.label(&rt, &brush, "Ninguna app en segundo plano", D2D_RECT_F { left: tc.left + 14.0 * s, top: gy, right: tc.right, bottom: gy + cell }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            let tip = match self.panel_hover {
+                Some(Hit::Tray(n)) => icons.get(n).map(|i| i.tip.lines().next().unwrap_or("").to_string()).unwrap_or_default(),
+                _ => "Clic: abrir  ·  clic derecho: opciones".to_string(),
+            };
+            if let Some(f) = self.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
+                brush.SetColor(&muted);
+                self.text.draw(&rt, &f, &tip, D2D_RECT_F { left: tc.left + 8.0 * s, top: tc.bottom - 24.0 * s, right: tc.right - 8.0 * s, bottom: tc.bottom - 6.0 * s }, &brush);
             }
         }
         let _ = self.panel.glass.end();
@@ -2021,6 +2232,10 @@ impl Dock {
             WM_MOUSEMOVE => {
                 if self.vol_drag {
                     self.set_volume_at(fx);
+                    return;
+                }
+                if self.bright_drag {
+                    self.set_brightness_at(fx, false);
                     return;
                 }
                 if hit != self.panel_hover {
@@ -2038,9 +2253,17 @@ impl Dock {
                     self.vol_drag = true;
                     self.set_volume_at(fx);
                 }
+                if hit == Some(Hit::BrightBar) {
+                    self.bright_drag = true;
+                    self.set_brightness_at(fx, false);
+                }
             }
             WM_LBUTTONUP => {
                 if std::mem::take(&mut self.vol_drag) {
+                    return;
+                }
+                if std::mem::take(&mut self.bright_drag) {
+                    self.set_brightness_at(fx, true);
                     return;
                 }
                 if let Some(h) = hit {
@@ -2058,6 +2281,32 @@ impl Dock {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Brillo según la X del ratón. DDC/CI es lento: como mucho una orden cada 150 ms, y la
+    /// última al soltar.
+    fn set_brightness_at(&mut self, fx: f32, last: bool) {
+        let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == Hit::BrightBar).copied() else { return };
+        let s = self.scale_dpi;
+        let (a, b) = (r.left + 6.0 * s, r.right - 6.0 * s);
+        let v = (((fx - a) / (b - a)).clamp(0.0, 1.0) * 100.0).round() as u32;
+        self.control.brightness = Some(v);
+        if let Ok(mut g) = self.control_shared.lock() {
+            g.brightness = Some(v);
+        }
+        if last || self.bright_sent.elapsed().as_millis() > 150 {
+            self.bright_sent = Instant::now();
+            crate::control::set_brightness(v);
+        }
+        self.draw_panel();
+    }
+
+    pub fn control_updated(&mut self) {
+        self.control = self.control_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Tray) {
+            self.resize_panel();
+            self.draw_panel();
         }
     }
 
@@ -2096,7 +2345,38 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::VolBar => {}
+            Hit::VolBar | Hit::BrightBar => {}
+            Hit::Wifi | Hit::Bluetooth => {
+                let wifi = h == Hit::Wifi;
+                let cur = if wifi { self.control.wifi } else { self.control.bluetooth };
+                if let Some(on) = cur {
+                    // Se muestra el cambio al momento; el hilo confirma el estado real.
+                    if wifi {
+                        self.control.wifi = Some(!on);
+                    } else {
+                        self.control.bluetooth = Some(!on);
+                    }
+                    crate::control::set_radio(wifi, !on, self.hwnd, self.control_shared.clone());
+                    self.draw_panel();
+                }
+            }
+            Hit::Network => {
+                self.panel.hide();
+                apps::launch("ms-settings:network");
+            }
+            Hit::Settings => {
+                self.panel.hide();
+                apps::launch("ms-settings:");
+            }
+            Hit::DarkMode => {
+                crate::control::toggle_dark(&self.control_shared);
+                self.control.dark = !self.control.dark;
+                self.draw_panel();
+            }
+            Hit::CaptureShot => {
+                self.panel.hide();
+                apps::hotkey(&[VK_LWIN, windows::Win32::UI::Input::KeyboardAndMouse::VK_LSHIFT, windows::Win32::UI::Input::KeyboardAndMouse::VK_S]);
+            }
             Hit::Day(i) => {
                 if i != self.sel_day {
                     self.sel_day = i;

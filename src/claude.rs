@@ -48,6 +48,10 @@ pub struct Usage {
     pub credits: Option<String>,
     /// Detalle de los últimos 7 días; el último es hoy.
     pub day_detail: Vec<Day>,
+    /// Semana del plan: 7 tramos de 24 h desde el último reinicio semanal.
+    pub plan_days: Vec<Day>,
+    /// Toda la semana del plan junta.
+    pub plan_total: Day,
 }
 
 /// Lo gastado en un día concreto.
@@ -59,6 +63,33 @@ pub struct Day {
     pub msgs: u64,
     pub models: Vec<(String, u64)>,
     pub projects: Vec<(String, u64)>,
+    /// Letra del día de la semana (L, M, X...).
+    pub dow: String,
+    /// Tramo aún por llegar (semana del plan).
+    pub future: bool,
+    /// Tramo en curso.
+    pub current: bool,
+}
+
+fn parse_day(x: &Value) -> Day {
+    let list = |k: &str| -> Vec<(String, u64)> {
+        x.get(k)
+            .and_then(|l| l.as_array())
+            .map(|l| l.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_u64()?))).collect())
+            .unwrap_or_default()
+    };
+    let st = |k: &str| x.get(k).and_then(|d| d.as_str()).unwrap_or("").to_string();
+    let b = |k: &str| x.get(k).and_then(|d| d.as_bool()).unwrap_or(false);
+    Day {
+        date: st("d"),
+        tokens: x.get("t").and_then(|t| t.as_u64()).unwrap_or(0),
+        msgs: x.get("msgs").and_then(|t| t.as_u64()).unwrap_or(0),
+        models: list("models"),
+        projects: list("projects"),
+        dow: st("dow"),
+        future: b("future"),
+        current: b("current"),
+    }
 }
 
 pub type Shared = Arc<Mutex<Option<Usage>>>;
@@ -106,29 +137,14 @@ fn fetch() -> Result<Usage, String> {
             .unwrap_or_default(),
         scoped: pairs(&v, "scoped"),
         breakdown: pairs(&v, "breakdown"),
-        day_detail: v
-            .get("days")
+        day_detail: v.get("days").and_then(|d| d.as_array()).map(|a| a.iter().map(parse_day).collect()).unwrap_or_default(),
+        plan_days: v
+            .get("planWeek")
+            .and_then(|w| w.get("days"))
             .and_then(|d| d.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|x| {
-                        let list = |k: &str| -> Vec<(String, u64)> {
-                            x.get(k)
-                                .and_then(|l| l.as_array())
-                                .map(|l| l.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_u64()?))).collect())
-                                .unwrap_or_default()
-                        };
-                        Day {
-                            date: x.get("d").and_then(|d| d.as_str()).unwrap_or("").to_string(),
-                            tokens: x.get("t").and_then(|t| t.as_u64()).unwrap_or(0),
-                            msgs: x.get("msgs").and_then(|t| t.as_u64()).unwrap_or(0),
-                            models: list("models"),
-                            projects: list("projects"),
-                        }
-                    })
-                    .collect()
-            })
+            .map(|a| a.iter().map(parse_day).collect())
             .unwrap_or_default(),
+        plan_total: v.get("planWeek").and_then(|w| w.get("total")).map(parse_day).unwrap_or_default(),
         credits: v.get("limits").and_then(|l| l.get("creditsTxt")).and_then(|x| x.as_str()).map(String::from),
     })
 }

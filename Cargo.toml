@@ -13,10 +13,15 @@ serde_json = "1"
 [dependencies.windows]
 version = "0.62"
 features = [
+  "Devices",
+  "Devices_Radios",
   "Foundation",
+  "Foundation_Collections",
   "Foundation_Numerics",
   "Graphics_DirectX",
   "Media",
+  "Networking",
+  "Networking_Connectivity",
   "Media_Control",
   "Storage",
   "Storage_Streams",
@@ -24,6 +29,7 @@ features = [
   "UI",
   "UI_Composition",
   "UI_Composition_Desktop",
+  "Win32_Devices_Display",
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Graphics_Direct2D",

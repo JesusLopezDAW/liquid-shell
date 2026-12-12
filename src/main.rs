@@ -13,6 +13,7 @@ mod dock;
 mod gfx;
 mod glasswin;
 mod config;
+mod control;
 mod icons;
 mod media;
 mod menu;
@@ -143,6 +144,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             activity::WM_ACTIVITY => {
                 with_dock(|d| d.activity_changed());
+                LRESULT(0)
+            }
+            control::WM_CONTROL => {
+                with_dock(|d| d.control_updated());
                 LRESULT(0)
             }
             tray::WM_TRAY => {
