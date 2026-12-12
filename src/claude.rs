@@ -46,6 +46,8 @@ pub struct Usage {
     /// Reparto del uso semanal por producto, en % del límite.
     pub breakdown: Vec<(String, u32)>,
     pub credits: Option<String>,
+    /// Si los límites son los últimos guardados (Anthropic no respondió): hora de esos datos.
+    pub stale_at: Option<String>,
     /// Detalle de los últimos 7 días; el último es hoy.
     pub day_detail: Vec<Day>,
     /// Semana del plan: 7 tramos de 24 h desde el último reinicio semanal.
@@ -145,6 +147,10 @@ fn fetch() -> Result<Usage, String> {
             .map(|a| a.iter().map(parse_day).collect())
             .unwrap_or_default(),
         plan_total: v.get("planWeek").and_then(|w| w.get("total")).map(parse_day).unwrap_or_default(),
+        stale_at: v
+            .get("limits")
+            .filter(|l| l.get("stale").is_some())
+            .map(|l| l.get("at").and_then(|a| a.as_str()).unwrap_or("antes").to_string()),
         credits: v.get("limits").and_then(|l| l.get("creditsTxt")).and_then(|x| x.as_str()).map(String::from),
     })
 }

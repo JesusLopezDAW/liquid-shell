@@ -1487,9 +1487,13 @@ impl Dock {
 
             // Cabecera
             self.label(&rt, &brush, "Claude", row(y, 22.0), 16.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            let head_right = match &usage.plan {
-                Some(p) => format!("Plan {p}  ·  {}", usage.updated),
+            let when = match &usage.stale_at {
+                Some(t) => format!("límites de las {t}"),
                 None => usage.updated.clone(),
+            };
+            let head_right = match &usage.plan {
+                Some(p) => format!("Plan {p}  ·  {when}"),
+                None => when,
             };
             self.label(&rt, &brush, &head_right, row(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             y += 30.0;
