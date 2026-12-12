@@ -189,7 +189,7 @@ pub fn terminal(prov: Prov, dir: &Path, accion: Accion) {
                 if dir != home().join(".claude") {
                     c.push_str(&format!("set \"CLAUDE_CONFIG_DIR={d}\"\r\n"));
                 }
-                c.push_str("where claude >nul 2>nul || (echo. & echo   No encuentro Claude Code. Instálalo con:  npm install -g @anthropic-ai/claude-code & echo   y vuelve a pulsar el botón en liquid-shell. & goto fin)\r\n");
+                c.push_str(&instalar("claude", "Claude Code", "@anthropic-ai/claude-code"));
                 c.push_str("echo   Se abrirá el navegador para iniciar sesión en esta cuenta.\r\necho.\r\ncall claude auth login\r\n");
             }
             Prov::Codex => {
@@ -197,12 +197,17 @@ pub fn terminal(prov: Prov, dir: &Path, accion: Accion) {
                 // Que guarde la sesión en un archivo de su carpeta (no en el almacén de Windows),
                 // para que liquid-shell pueda leer sus límites.
                 c.push_str(&format!("if not exist \"{d}\\config.toml\" (> \"{d}\\config.toml\" echo cli_auth_credentials_store = \"file\")\r\n"));
-                c.push_str("where codex >nul 2>nul || (echo. & echo   No encuentro Codex. Instálalo con:  npm install -g @openai/codex & echo   y vuelve a pulsar el botón en liquid-shell. & goto fin)\r\n");
+                c.push_str(&instalar("codex", "Codex", "@openai/codex"));
                 c.push_str("echo   Se abrirá el navegador para iniciar sesión en esta cuenta.\r\necho.\r\ncall codex login\r\n");
             }
         }
     }
-    c.push_str(":fin\r\necho.\r\necho   Listo. liquid-shell lo verá en un minuto; ya puedes cerrar esta ventana.\r\npause >nul\r\n");
+    // Si el inicio de sesión falla (o se cancela), se dice; no se da por hecho.
+    if accion != Accion::Renombrar {
+        c.push_str("if errorlevel 1 goto fallo\r\n");
+    }
+    c.push_str("echo.\r\necho   Listo. liquid-shell lo verá en un minuto; ya puedes cerrar esta ventana.\r\npause >nul\r\nexit /b 0\r\n");
+    c.push_str(":fallo\r\necho.\r\necho   No se ha completado. Vuelve a pulsar el botón en liquid-shell cuando quieras.\r\npause >nul\r\nexit /b 1\r\n");
     let script = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell").join("cuenta.cmd");
     if let Some(p) = script.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -210,6 +215,27 @@ pub fn terminal(prov: Prov, dir: &Path, accion: Accion) {
     if std::fs::write(&script, c).is_ok() {
         crate::apps::launch_with("cmd.exe", &format!("/c \"\"{}\"\"", script.display()));
     }
+}
+
+/// Trozo del guion que comprueba que existe `cmd` y, si no, ofrece instalarlo con npm (y, si
+/// falta Node.js, instalarlo antes con winget). Si no se instala, salta a `:fallo`.
+fn instalar(cmd: &str, nombre: &str, paquete: &str) -> String {
+    let mut c = String::new();
+    c.push_str(&format!("where {cmd} >nul 2>nul && goto tiene_{cmd}\r\n"));
+    c.push_str(&format!("echo   No encuentro {nombre} en este PC.\r\n"));
+    c.push_str("choice /c SN /n /m \"  ¿Quieres instalarlo ahora? (S/N): \"\r\nif errorlevel 2 goto fallo\r\n");
+    c.push_str("where npm >nul 2>nul && goto tiene_npm\r\n");
+    c.push_str("echo.\r\necho   Para instalarlo hace falta Node.js, y tampoco está.\r\n");
+    c.push_str("choice /c SN /n /m \"  ¿Instalo Node.js con winget? (S/N): \"\r\nif errorlevel 2 goto fallo\r\n");
+    c.push_str("winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements\r\nif errorlevel 1 goto fallo\r\n");
+    // La terminal no ve aún el PATH nuevo: se añade a mano la carpeta de Node.
+    c.push_str("set \"PATH=%PATH%;%ProgramFiles%\\nodejs;%APPDATA%\\npm\"\r\n");
+    c.push_str(":tiene_npm\r\n");
+    c.push_str(&format!("echo.\r\necho   Instalando {nombre}...\r\ncall npm install -g {paquete}\r\nif errorlevel 1 goto fallo\r\n"));
+    c.push_str("set \"PATH=%PATH%;%APPDATA%\\npm\"\r\n");
+    c.push_str(&format!("where {cmd} >nul 2>nul || goto fallo\r\necho.\r\n"));
+    c.push_str(&format!(":tiene_{cmd}\r\n"));
+    c
 }
 
 fn codex_dir() -> PathBuf {
