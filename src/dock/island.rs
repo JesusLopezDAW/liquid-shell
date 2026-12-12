@@ -42,7 +42,7 @@ pub const TIMER_ISLAND_HOVER: usize = 7;
 pub const TIMER_ISLAND_TICK: usize = 8;
 pub const TIMER_ISLAND_ALERT: usize = 9;
 
-const CLASS: PCWSTR = w!("VidrioIsland");
+const CLASS: PCWSTR = w!("LiquidShellIsland");
 // Ventana fija (lógicos); la píldora se dibuja dentro, centrada arriba.
 const WIN_W: f32 = 480.0;
 const WIN_H: f32 = 260.0;
@@ -211,7 +211,7 @@ impl Island {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                 CLASS,
-                w!("Vidrio Isla"),
+                w!("liquid-shell isla"),
                 WS_POPUP,
                 0,
                 0,

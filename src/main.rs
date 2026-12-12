@@ -1,4 +1,4 @@
-//! Vidrio: dock nativo de cristal para Windows 11.
+//! liquid-shell: dock nativo de cristal para Windows 11.
 //!
 //! Un solo hilo de interfaz con bucle de mensajes. Los cambios de ventanas llegan por
 //! `SetWinEventHook` (fuera de proceso) al mismo hilo, así que no hay sondeo continuo.
@@ -45,7 +45,7 @@ thread_local! {
 static mut WM_TASKBAR_CREATED: u32 = 0;
 static mut KEEP_TASKBAR: bool = false;
 
-const CLASS: PCWSTR = w!("VidrioDock");
+const CLASS: PCWSTR = w!("LiquidShellDock");
 
 // Eventos de WinEvent que nos interesan.
 const EV_FOREGROUND: u32 = 0x0003;
@@ -273,8 +273,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 fn main() -> windows::core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     unsafe {
-        // Instancia única. `vidrio --quit` cierra la que esté abierta.
-        let _mutex = CreateMutexW(None, true, w!("Local\\VidrioShell"))?;
+        // Instancia única. `liquid-shell --quit` cierra la que esté abierta.
+        let _mutex = CreateMutexW(None, true, w!("Local\\LiquidShell"))?;
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
         if args.iter().any(|a| a == "--quit") || already {
             if let Ok(h) = FindWindowW(CLASS, None) {
@@ -287,7 +287,7 @@ fn main() -> windows::core::Result<()> {
         // Pase lo que pase, devolver la barra de Windows.
         std::panic::set_hook(Box::new(|info| {
             taskbar::restore();
-            eprintln!("vidrio: {info}");
+            eprintln!("liquid-shell: {info}");
         }));
 
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -306,7 +306,7 @@ fn main() -> windows::core::Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
-            w!("Vidrio"),
+            w!("liquid-shell"),
             WS_POPUP,
             0,
             0,
@@ -320,7 +320,7 @@ fn main() -> windows::core::Result<()> {
 
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
-        // Si Vidrio corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
+        // Si liquid-shell corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
 
 

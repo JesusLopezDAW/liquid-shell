@@ -21,7 +21,7 @@ use crate::glasswin::{Comp, GlassWindow};
 
 pub const WM_MENU_CMD: u32 = 0x8000 + 2; // WM_APP + 2
 
-const CLASS: PCWSTR = w!("VidrioMenu");
+const CLASS: PCWSTR = w!("LiquidShellMenu");
 const W: f32 = 248.0;
 const PAD: f32 = 6.0;
 const ROW: f32 = 30.0;
@@ -156,7 +156,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 close(st);
                 Some(LRESULT(0))
             }
-            // Impr Pant con una ventana de Vidrio delante: como Vidrio es administrador, el atajo de
+            // Impr Pant con una ventana de liquid-shell delante: como liquid-shell es administrador, el atajo de
             // Windows no la ve; se abre la captura desde aquí.
             WM_KEYUP | WM_SYSKEYUP if wp.0 == 0x2C => {
                 crate::apps::launch("ms-screenclip:");
@@ -235,7 +235,7 @@ pub fn init(comp: &Comp, owner: HWND) -> windows::core::Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
-            w!("Vidrio"),
+            w!("liquid-shell"),
             WS_POPUP,
             0,
             0,

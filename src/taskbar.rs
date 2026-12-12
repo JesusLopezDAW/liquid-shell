@@ -20,13 +20,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
-/// Estado de auto-ocultar que tenía la barra antes de que Vidrio la tocara.
+/// Estado de auto-ocultar que tenía la barra antes de que liquid-shell la tocara.
 static ORIGINAL_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn taskbars() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe {
-        // Vidrio tiene su propia Shell_TrayWnd (bandeja): hay que coger la de explorer.
+        // liquid-shell tiene su propia Shell_TrayWnd (bandeja): hay que coger la de explorer.
         if let Some(h) = crate::tray::explorer_tray() {
             out.push(h);
         }
@@ -83,7 +83,7 @@ pub fn hide() {
     HIDDEN.store(true, Ordering::SeqCst);
 }
 
-/// Restaura la barra nativa tal como estaba. Solo actúa si Vidrio la ocultó.
+/// Restaura la barra nativa tal como estaba. Solo actúa si liquid-shell la ocultó.
 pub fn restore() {
     if !HIDDEN.swap(false, Ordering::SeqCst) {
         return;

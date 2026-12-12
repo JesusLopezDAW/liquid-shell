@@ -1,5 +1,5 @@
 [package]
-name = "vidrio"
+name = "liquid-shell"
 version = "0.1.0"
 edition = "2024"
 description = "Shell ligero y nativo para Windows 11: dock flotante de cristal"

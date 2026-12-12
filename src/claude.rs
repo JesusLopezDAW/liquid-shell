@@ -1,7 +1,7 @@
 //! Uso y límites de Claude.
 //!
 //! De momento se leen del resumen local (`usage_server.py`, en 127.0.0.1:47815), que es quien
-//! renueva el inicio de sesión de Claude Code. Si Vidrio también lo renovara, los dos programas
+//! renueva el inicio de sesión de Claude Code. Si liquid-shell también lo renovara, los dos programas
 //! se pisarían el token de renovación y la sesión acabaría invalidada. Cuando Seelen se retire,
 //! esa lógica pasará aquí y el script desaparecerá.
 

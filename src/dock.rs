@@ -2728,7 +2728,7 @@ impl Dock {
         }
         if it.kind != Kind::App {
             e.push(Entry::Separator);
-            e.push(item(CMD_QUIT, "Salir de Vidrio"));
+            e.push(item(CMD_QUIT, "Salir de liquid-shell"));
         }
         let s = self.scale_dpi;
         let mut wr = RECT::default();
@@ -2742,7 +2742,7 @@ impl Dock {
         menu::show(e, cx, bottom, s, mon.left, mon.right);
     }
 
-    /// Ejecuta una opción del menú. Devuelve `true` si hay que salir de Vidrio.
+    /// Ejecuta una opción del menú. Devuelve `true` si hay que salir de liquid-shell.
     pub fn menu_command(&mut self, id: usize) -> bool {
         let Some(i) = self.menu_target.take().filter(|i| *i < self.items.len()) else { return id == CMD_QUIT };
         match id {

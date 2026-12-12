@@ -1,4 +1,4 @@
-"""Genera los cursores de Vidrio (estilo macOS, dibujo propio) en assets/cursores.
+"""Genera los cursores de liquid-shell (estilo macOS, dibujo propio) en assets/cursores.
 
 Sin dependencias: cada forma se describe con funciones de distancia (SDF), lo que da bordes
 suavizados a cualquier tamaño. Se crean varios tamaños por cursor (32 a 128 px) para que se vean

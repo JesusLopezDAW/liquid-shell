@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TM
 
 use crate::glasswin::{Comp, GlassWindow};
 
-const CLASS: PCWSTR = w!("VidrioPanel");
+const CLASS: PCWSTR = w!("LiquidShellPanel");
 
 /// Ratón dentro del panel, reenviado al dock: wParam = mensaje original, lParam = coordenadas.
 pub const WM_PANEL_MOUSE: u32 = 0x8000 + 5;
@@ -116,7 +116,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 forward(msg, lp);
                 LRESULT(0)
             }
-            // Impr Pant con una ventana de Vidrio delante: como Vidrio es administrador, el atajo de
+            // Impr Pant con una ventana de liquid-shell delante: como liquid-shell es administrador, el atajo de
             // Windows no la ve; se abre la captura desde aquí.
             WM_KEYUP | WM_SYSKEYUP if wp.0 == 0x2C => {
                 crate::apps::launch("ms-screenclip:");
@@ -155,7 +155,7 @@ impl Panel {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                 CLASS,
-                w!("Vidrio"),
+                w!("liquid-shell"),
                 WS_POPUP,
                 0,
                 0,

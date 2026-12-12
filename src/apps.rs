@@ -303,7 +303,7 @@ pub fn pinned_from_windows_taskbar() -> Vec<Pinned> {
 
 /// Abre algo a través del propio Explorador de Windows (`IShellDispatch2::ShellExecute` en la
 /// vista del escritorio). Así el programa nace hijo de explorer.exe, con permisos normales,
-/// aunque Vidrio se esté ejecutando como administrador.
+/// aunque liquid-shell se esté ejecutando como administrador.
 fn launch_via_explorer(target: &str) -> windows::core::Result<()> {
     use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, IDispatch, IServiceProvider};
     use windows::Win32::System::Variant::VARIANT;

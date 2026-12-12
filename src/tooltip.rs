@@ -13,7 +13,7 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::gfx::{self, Text, color};
 use crate::glasswin::{Comp, GlassWindow};
 
-const CLASS: PCWSTR = w!("VidrioTip");
+const CLASS: PCWSTR = w!("LiquidShellTip");
 const FONT: f32 = 13.0;
 const PAD_X: f32 = 13.0;
 const PAD_Y: f32 = 9.0;

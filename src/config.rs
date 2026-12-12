@@ -1,4 +1,4 @@
-//! Apps fijadas en el dock, guardadas en `%APPDATA%\vidrio\fijadas.txt`.
+//! Apps fijadas en el dock, guardadas en `%APPDATA%\liquid-shell\fijadas.txt`.
 //!
 //! Una línea por app: `abrir|icono|aumid|exe|nombre` (campos vacíos si no hay).
 //! La primera vez se copian las apps fijadas en la barra de tareas de Windows.
@@ -7,8 +7,22 @@ use std::path::PathBuf;
 
 use crate::apps::{self, Pinned};
 
+/// Carpeta de configuración. La primera vez copia la de la versión antigua (`%APPDATA%\\vidrio`).
+fn dir() -> PathBuf {
+    let base = PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
+    let dir = base.join("liquid-shell");
+    let old = base.join("vidrio");
+    if !dir.exists() && old.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+        for f in ["fijadas.txt", "orden.txt"] {
+            let _ = std::fs::copy(old.join(f), dir.join(f));
+        }
+    }
+    dir
+}
+
 fn path() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("vidrio").join("fijadas.txt")
+    dir().join("fijadas.txt")
 }
 
 fn opt(s: &str) -> Option<String> {

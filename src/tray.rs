@@ -1,7 +1,7 @@
 //! Bandeja del sistema (iconos de notificación de las apps).
 //!
 //! Las apps registran sus iconos con `Shell_NotifyIcon`, que busca la ventana `Shell_TrayWnd`
-//! y le manda un `WM_COPYDATA`. Vidrio crea su propia `Shell_TrayWnd` por encima de la de
+//! y le manda un `WM_COPYDATA`. liquid-shell crea su propia `Shell_TrayWnd` por encima de la de
 //! explorer, así la encuentran primero: guarda una copia de cada icono y reenvía el mensaje
 //! intacto a explorer, que sigue funcionando igual (mismo método que RetroBar o Seelen).
 //! Los mensajes de barras de apps (`SHAppBarMessage`) también llegan aquí y solo se reenvían.
@@ -108,9 +108,9 @@ pub fn explorer_tray() -> Option<HWND> {
     None
 }
 
-/// Diagnóstico: si existe `%APPDATA%\\vidrio\\tray-debug`, se anota cada mensaje de la bandeja.
+/// Diagnóstico: si existe `%APPDATA%\\liquid-shell\\tray-debug`, se anota cada mensaje de la bandeja.
 fn debug_log(data: &TrayData) {
-    let dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("vidrio");
+    let dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell");
     if !dir.join("tray-debug").exists() {
         return;
     }
@@ -148,7 +148,7 @@ fn handle_notify(data: &TrayData) -> bool {
                     Some(i) => i,
                     None => {
                         // Un MODIFY de un icono que no conocemos: la app lo registró antes de
-                        // que Vidrio arrancara y no respondió a TaskbarCreated. Si trae icono y
+                        // que liquid-shell arrancara y no respondió a TaskbarCreated. Si trae icono y
                         // mensaje de respuesta, se adopta.
                         if data.message == NIM_MODIFY && (n.flags & NIF_ICON == 0 || n.flags & NIF_MESSAGE == 0) {
                             return false;
@@ -280,7 +280,7 @@ pub fn init(dock: HWND) {
         ) else {
             return;
         };
-        // Vidrio corre como administrador: dejar que las apps normales nos manden sus iconos.
+        // liquid-shell corre como administrador: dejar que las apps normales nos manden sus iconos.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, dock, icons: Vec::new(), seq: 0 }));
         keep_on_top();
