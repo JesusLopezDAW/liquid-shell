@@ -1,0 +1,348 @@
+//! Varias cuentas: varias de Claude Code (cada una en su carpeta de configuración, como con
+//! `CLAUDE_CONFIG_DIR`) y Codex de OpenAI. Cada cuenta visible tiene su widget en el dock.
+//!
+//! - Claude: `~/.claude` (la de siempre) y cualquier `~/.claude-*` o `~/.claude_*` con inicio de
+//!   sesión, además de `CLAUDE_CONFIG_DIR` y las carpetas añadidas a mano en `cuentas.txt`.
+//! - Codex: `~/.codex` (o `CODEX_HOME`). Sus límites salen de sus propios registros de sesión
+//!   (`sessions/**/rollout-*.jsonl`, sin red) o, si hay `auth.json`, de su servicio de uso como
+//!   mucho cada 5 min. Si no hay ninguna de las dos cosas se avisa de cómo arreglarlo.
+//!
+//! Los tokens nunca se muestran ni se guardan: se usan solo para la consulta.
+//! Preferencias en `%APPDATA%\liquid-shell\cuentas.txt`: `id|visible|color` por línea, y
+//! `extra|C:\ruta` para añadir carpetas de Claude que no se detecten solas.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime};
+
+use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prov {
+    Claude,
+    Codex,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cuenta {
+    pub id: String,
+    pub prov: Prov,
+    pub dir: PathBuf,
+    pub nombre: String,
+    /// Correo o plan, para la Configuración.
+    pub detalle: String,
+    pub color: u32,
+    pub visible: bool,
+    /// La de `~/.claude`: la que usan los paneles de uso detallado y la isla.
+    pub principal: bool,
+}
+
+/// Límite con su %, y cuándo se reinicia (texto).
+#[derive(Clone, Debug, Default)]
+pub struct Lim {
+    pub pct: u32,
+    pub resets: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Uso {
+    pub session: Option<Lim>,
+    pub week: Option<Lim>,
+    /// Problema conocido con su solución (sin sesión, etc.).
+    pub aviso: Option<String>,
+}
+
+/// Uso de las cuentas que no son la principal: (id, uso). Lo rellena el hilo de Claude.
+pub static USOS: Mutex<Vec<(String, Uso)>> = Mutex::new(Vec::new());
+
+pub const PALETA: [u32; 6] = [0xD97757, 0x10A37F, 0x0A84FF, 0xBF5AF2, 0xFF9F0A, 0xFF375F];
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
+}
+
+fn prefs_path() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell").join("cuentas.txt")
+}
+
+struct Prefs {
+    /// (id, visible, color)
+    cuentas: Vec<(String, bool, u32)>,
+    extra: Vec<PathBuf>,
+}
+
+fn load_prefs() -> Prefs {
+    let mut p = Prefs { cuentas: Vec::new(), extra: Vec::new() };
+    let Ok(t) = std::fs::read_to_string(prefs_path()) else { return p };
+    for line in t.lines() {
+        let f: Vec<&str> = line.split('|').collect();
+        match f.as_slice() {
+            ["extra", ruta] => p.extra.push(PathBuf::from(ruta.trim())),
+            [id, vis, col] => {
+                let color = u32::from_str_radix(col.trim().trim_start_matches('#'), 16).unwrap_or(PALETA[0]);
+                p.cuentas.push((id.to_string(), vis.trim() == "si", color));
+            }
+            _ => {}
+        }
+    }
+    p
+}
+
+/// Guarda visibilidad y color de cada cuenta (conserva las carpetas añadidas a mano).
+pub fn guardar(cuentas: &[Cuenta]) {
+    let prefs = load_prefs();
+    let mut t = String::new();
+    for e in &prefs.extra {
+        t.push_str(&format!("extra|{}\n", e.display()));
+    }
+    for c in cuentas {
+        t.push_str(&format!("{}|{}|{:06X}\n", c.id, if c.visible { "si" } else { "no" }, c.color));
+    }
+    let p = prefs_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = p.with_extension("txt.tmp");
+    if std::fs::write(&tmp, t).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+fn json(p: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// Correo y plan de una carpeta de Claude Code (sin leer tokens).
+fn claude_info(dir: &Path, principal: bool) -> (String, String, bool) {
+    // La cuenta de siempre guarda su ficha en `~/.claude.json`; las demás, dentro de su carpeta.
+    let ficha = if principal { home().join(".claude.json") } else { dir.join(".claude.json") };
+    let email = json(&ficha)
+        .and_then(|v| v.get("oauthAccount").and_then(|a| a.get("emailAddress")).and_then(|e| e.as_str()).map(String::from))
+        .unwrap_or_default();
+    let creds = json(&dir.join(".credentials.json")).and_then(|v| v.get("claudeAiOauth").cloned());
+    let sesion = creds.as_ref().and_then(|o| o.get("refreshToken")).and_then(|r| r.as_str()).is_some_and(|r| !r.is_empty());
+    let plan = creds
+        .as_ref()
+        .and_then(|o| o.get("subscriptionType"))
+        .and_then(|s| s.as_str())
+        .map(|s| {
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        })
+        .unwrap_or_default();
+    (email, plan, sesion)
+}
+
+fn codex_dir() -> PathBuf {
+    std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex"))
+}
+
+/// Cuentas encontradas en este PC, con las preferencias aplicadas.
+pub fn detectar() -> Vec<Cuenta> {
+    let prefs = load_prefs();
+    let mut dirs: Vec<(PathBuf, bool)> = vec![(home().join(".claude"), true)];
+    if let Ok(rd) = std::fs::read_dir(home()) {
+        let mut otras: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                (n.starts_with(".claude-") || n.starts_with(".claude_")) && p.is_dir() && p.join(".credentials.json").exists()
+            })
+            .collect();
+        otras.sort();
+        dirs.extend(otras.into_iter().map(|p| (p, false)));
+    }
+    if let Ok(d) = std::env::var("CLAUDE_CONFIG_DIR") {
+        dirs.push((PathBuf::from(d), false));
+    }
+    dirs.extend(prefs.extra.iter().cloned().map(|p| (p, false)));
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for (dir, principal) in dirs {
+        let key = dir.to_string_lossy().to_lowercase();
+        if seen.contains(&key) || !dir.exists() {
+            continue;
+        }
+        seen.push(key);
+        let (email, plan, _) = claude_info(&dir, principal);
+        let id = if principal { "claude".to_string() } else { format!("claude:{}", dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) };
+        let detalle = match (email.is_empty(), plan.is_empty()) {
+            (false, false) => format!("{email} · Plan {plan}"),
+            (false, true) => email.clone(),
+            (true, false) => format!("Plan {plan}"),
+            (true, true) => dir.display().to_string(),
+        };
+        let nombre = if principal { "Claude".to_string() } else if !email.is_empty() { format!("Claude · {}", email.split('@').next().unwrap_or("")) } else { "Claude (otra cuenta)".to_string() };
+        out.push(Cuenta { id, prov: Prov::Claude, dir, nombre, detalle, color: 0, visible: true, principal });
+    }
+    let cx = codex_dir();
+    if cx.exists() {
+        let plan = json(&cx.join("auth.json")).and_then(|v| v.get("tokens").and_then(|t| t.get("id_token")).map(|_| "ChatGPT".to_string()));
+        out.push(Cuenta {
+            id: "codex".into(),
+            prov: Prov::Codex,
+            dir: cx,
+            nombre: "Codex".into(),
+            detalle: plan.map(|p| format!("Sesión de {p}")).unwrap_or_else(|| "OpenAI".into()),
+            color: 0,
+            visible: true,
+            principal: false,
+        });
+    }
+    // Colores por defecto: Claude naranja, Codex verde, las demás de la paleta. Luego, lo elegido.
+    let mut next = 2;
+    for c in out.iter_mut() {
+        c.color = match (c.prov, c.principal) {
+            (Prov::Claude, true) => PALETA[0],
+            (Prov::Codex, _) => PALETA[1],
+            _ => {
+                let col = PALETA[next % PALETA.len()];
+                next += 1;
+                col
+            }
+        };
+        if let Some((_, vis, col)) = prefs.cuentas.iter().find(|(id, _, _)| *id == c.id) {
+            c.visible = *vis;
+            c.color = *col;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Codex
+// ---------------------------------------------------------------------------------------------
+
+/// Estado de la lectura de Codex (entre vueltas del hilo).
+#[derive(Default)]
+pub struct CodexState {
+    last_api: Option<Instant>,
+    last: Option<Uso>,
+}
+
+fn pct(v: &Value) -> Option<u32> {
+    v.as_f64().map(|p| p.round().clamp(0.0, 100.0) as u32)
+}
+
+/// Un límite de Codex: (%, minutos de la ventana, reinicio en segundos Unix).
+fn codex_lim(o: &Value, now: i64) -> Option<(u32, i64, i64)> {
+    let p = pct(o.get("used_percent")?)?;
+    let mins = o
+        .get("window_minutes")
+        .and_then(|x| x.as_i64())
+        .or_else(|| o.get("limit_window_seconds").and_then(|x| x.as_i64()).map(|s| s / 60))
+        .unwrap_or(0);
+    let reset = o
+        .get("resets_at")
+        .or_else(|| o.get("reset_at"))
+        .and_then(|x| x.as_i64())
+        .or_else(|| o.get("resets_in_seconds").or_else(|| o.get("reset_after_seconds")).and_then(|x| x.as_i64()).map(|s| now + s))
+        .unwrap_or(0);
+    Some((p, mins, reset))
+}
+
+/// Reparte las ventanas por su duración (no por su posición: cambia según el plan).
+fn codex_uso(lims: Vec<(u32, i64, i64)>) -> Uso {
+    let mut u = Uso::default();
+    for (p, mins, reset) in lims {
+        let txt = if reset > 0 { crate::usage::reset_txt(reset, mins > 24 * 60) } else { String::new() };
+        let l = Lim { pct: p, resets: txt };
+        if mins > 0 && mins <= 24 * 60 {
+            u.session = Some(l);
+        } else {
+            u.week = Some(l);
+        }
+    }
+    u
+}
+
+/// Últimos límites que Codex dejó escritos en sus registros de sesión.
+fn codex_from_logs(dir: &Path) -> Option<Uso> {
+    fn newest(dir: &Path, best: &mut Option<(SystemTime, PathBuf)>, depth: u8) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(md) = e.metadata() else { continue };
+            if md.is_dir() && depth < 4 {
+                newest(&p, best, depth + 1);
+            } else if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                let m = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                if best.as_ref().is_none_or(|(t, _)| m > *t) {
+                    *best = Some((m, p));
+                }
+            }
+        }
+    }
+    let mut best = None;
+    newest(&dir.join("sessions"), &mut best, 0);
+    let (_, file) = best?;
+    // Solo el final del archivo: ahí está lo último.
+    let data = std::fs::read(&file).ok()?;
+    let tail = &data[data.len().saturating_sub(512 * 1024)..];
+    let text = String::from_utf8_lossy(tail);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    for line in text.lines().rev() {
+        if !line.contains("rate_limits") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let rl = v.get("payload").and_then(|p| p.get("rate_limits")).or_else(|| v.get("rate_limits"));
+        let Some(rl) = rl else { continue };
+        let lims: Vec<_> = ["primary", "secondary"].iter().filter_map(|k| rl.get(*k).and_then(|o| codex_lim(o, now))).collect();
+        if !lims.is_empty() {
+            return Some(codex_uso(lims));
+        }
+    }
+    None
+}
+
+/// Límites desde el servicio de uso de Codex (el mismo que consulta la app), con su inicio de sesión.
+fn codex_from_api(dir: &Path) -> Result<Uso, String> {
+    let auth = json(&dir.join("auth.json")).ok_or("sin auth.json")?;
+    let tokens = auth.get("tokens").ok_or("sin tokens")?;
+    let access = tokens.get("access_token").and_then(|t| t.as_str()).ok_or("sin token")?;
+    let account = tokens.get("account_id").and_then(|t| t.as_str()).unwrap_or("");
+    let mut headers = format!("Authorization: Bearer {access}\r\nUser-Agent: codex_cli_rs\r\nAccept: application/json\r\n");
+    if !account.is_empty() {
+        headers.push_str(&format!("ChatGPT-Account-Id: {account}\r\n"));
+    }
+    let r = crate::usage::https("GET", "chatgpt.com", "/backend-api/wham/usage", &headers, None)?;
+    if r.status == 401 || r.status == 403 {
+        return Err("Abre Codex para renovar su sesión".into());
+    }
+    if r.status != 200 {
+        return Err(format!("OpenAI respondió {}", r.status));
+    }
+    let v: Value = serde_json::from_slice(&r.body).map_err(|_| "respuesta ilegible".to_string())?;
+    let rl = v.get("rate_limit").ok_or("sin límites")?;
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let lims: Vec<_> = ["primary_window", "secondary_window"].iter().filter_map(|k| rl.get(*k).and_then(|o| codex_lim(o, now))).collect();
+    Ok(codex_uso(lims))
+}
+
+impl CodexState {
+    pub fn leer(&mut self, dir: &Path) -> Uso {
+        let has_auth = dir.join("auth.json").exists();
+        // El servicio, como mucho cada 5 min; entre medias, lo último que se supo.
+        if has_auth && self.last_api.is_none_or(|t| t.elapsed().as_secs() >= 300) {
+            self.last_api = Some(Instant::now());
+            match codex_from_api(dir) {
+                Ok(u) => self.last = Some(u),
+                Err(e) => {
+                    if let Some(u) = codex_from_logs(dir) {
+                        self.last = Some(u);
+                    } else {
+                        self.last = Some(Uso { aviso: Some(e), ..Default::default() });
+                    }
+                }
+            }
+        } else if !has_auth {
+            self.last = Some(codex_from_logs(dir).unwrap_or(Uso {
+                aviso: Some("Sin sesión de Codex en este PC: entra con «codex login»".into()),
+                ..Default::default()
+            }));
+        }
+        self.last.clone().unwrap_or_default()
+    }
+}

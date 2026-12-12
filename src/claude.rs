@@ -201,6 +201,8 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
     }
     std::thread::spawn(move || {
         let mut collector = crate::usage::Collector::new();
+        let mut others: std::collections::HashMap<String, crate::usage::Collector> = Default::default();
+        let mut codex = crate::cuentas::CodexState::default();
         loop {
             if !ENABLED.load(Ordering::Relaxed) {
                 let _ = rx.recv_timeout(Duration::from_secs(3600));
@@ -209,6 +211,26 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
             let v = collector.collect();
             let u = parse(&v).unwrap_or_else(|e| Usage { error: Some(e), ..Default::default() });
             *shared.lock().unwrap() = Some(u);
+            // Las demás cuentas visibles (otras de Claude y Codex): cada una con lo suyo.
+            let mut usos = Vec::new();
+            for c in crate::cuentas::detectar().into_iter().filter(|c| c.visible && !c.principal) {
+                let uso = match c.prov {
+                    crate::cuentas::Prov::Codex => codex.leer(&c.dir),
+                    crate::cuentas::Prov::Claude => {
+                        let col = others.entry(c.id.clone()).or_insert_with(|| {
+                            let file = format!("ultimos_limites_{}.json", c.id.replace([':', '\\', '/'], "_"));
+                            crate::usage::Collector::for_dir(c.dir.clone(), &file)
+                        });
+                        let u = parse(&col.collect()).unwrap_or_default();
+                        let lim = |l: &Option<Limit>| l.as_ref().map(|l| crate::cuentas::Lim { pct: l.pct, resets: l.resets.clone() });
+                        crate::cuentas::Uso { session: lim(&u.session), week: lim(&u.week), aviso: u.error.clone().filter(|_| u.session.is_none()) }
+                    }
+                };
+                usos.push((c.id, uso));
+            }
+            if let Ok(mut g) = crate::cuentas::USOS.lock() {
+                *g = usos;
+            }
             unsafe {
                 let _ = PostMessageW(Some(HWND(raw as _)), WM_CLAUDE, WPARAM(0), LPARAM(0));
             }

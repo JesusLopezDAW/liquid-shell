@@ -126,6 +126,8 @@ enum Hit {
     Seg(ajustes::Seg, usize),
     AccLogin,
     AccLogout,
+    /// Cambiar el color de la cuenta n.
+    AcctColor(usize),
     OpenSettings,
 }
 
@@ -158,6 +160,8 @@ pub struct Item {
     pub windows: Vec<HWND>,
     pub icon_source: String,
     pub name: String,
+    /// Widget de uso de otra cuenta (id de `cuentas`); `None` = la cuenta principal de Claude.
+    pub acct: Option<String>,
 }
 
 impl Item {
@@ -169,6 +173,7 @@ impl Item {
             windows: Vec::new(),
             icon_source: format!("widget:{kind:?}"),
             name: String::new(),
+            acct: None,
         }
     }
 }
@@ -269,6 +274,9 @@ pub struct Dock {
     island_ctx: (bool, bool),
     /// Apartado de Productividad: (primer elemento, uno más allá del último).
     prod: Option<(usize, usize)>,
+    /// Cuentas detectadas (Claude y Codex) y el uso de las que no son la principal.
+    cuentas: Vec<crate::cuentas::Cuenta>,
+    usos: Vec<(String, crate::cuentas::Uso)>,
 }
 
 impl Dock {
@@ -372,6 +380,8 @@ impl Dock {
             segs: HashMap::new(),
             island_ctx: (false, false),
             prod: None,
+            cuentas: crate::cuentas::detectar(),
+            usos: Vec::new(),
         };
         dock.refresh_windows();
         unsafe {
@@ -437,6 +447,15 @@ impl Dock {
     pub fn claude_updated(&mut self) {
         if !self.cfg.claude {
             return;
+        }
+        // Cuentas: alguna nueva o quitada cambia los widgets del dock.
+        let cuentas = crate::cuentas::detectar();
+        let ids = |v: &[crate::cuentas::Cuenta]| v.iter().filter(|c| c.visible).map(|c| c.id.clone()).collect::<Vec<_>>();
+        let changed = ids(&cuentas) != ids(&self.cuentas);
+        self.cuentas = cuentas;
+        self.usos = crate::cuentas::USOS.lock().map(|g| g.clone()).unwrap_or_default();
+        if changed {
+            self.rebuild_items();
         }
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
         self.invalidate();
@@ -512,6 +531,7 @@ impl Dock {
                 windows: Vec::new(),
                 icon_source: p.icon_source.clone(),
                 name: p.name.clone(),
+                acct: None,
             })
             .collect();
         for w in &self.windows {
@@ -554,6 +574,7 @@ impl Dock {
                 windows: vec![w.hwnd],
                 icon_source,
                 name,
+                acct: None,
             });
         }
         // Orden elegido arrastrando; lo que no tiene sitio guardado va al final.
@@ -578,8 +599,16 @@ impl Dock {
             items.extend(claude_apps);
         }
         // La música vive en la Dynamic Island.
+        // Un widget de uso por cuenta visible (Configuración › Cuentas).
         if self.cfg.claude {
-            items.push(Item::widget(Kind::Claude));
+            for c in self.cuentas.iter().filter(|c| c.visible) {
+                let mut w = Item::widget(Kind::Claude);
+                if !c.principal {
+                    w.acct = Some(c.id.clone());
+                    w.icon_source = format!("widget:cuenta:{}", c.id);
+                }
+                items.push(w);
+            }
         }
         self.prod = prod_start.map(|s| (s, items.len()));
         if self.cfg.sistema {
@@ -1003,6 +1032,27 @@ impl Dock {
             crate::preview::show(&wins, cx, bottom, anchor, s, mon.left, mon.right);
             return;
         }
+        if let Some(id) = self.items[i].acct.clone() {
+            // Otra cuenta: su nombre y sus barras (o el aviso con la solución).
+            let name = self.cuentas.iter().find(|c| c.id == id).map(|c| c.nombre.clone()).unwrap_or_default();
+            let uso = self.usos.iter().find(|(i, _)| *i == id).map(|(_, u)| u.clone());
+            let mut rows = Vec::new();
+            if let Some(u) = &uso {
+                if let Some(l) = &u.session {
+                    rows.push((format!("{name} · sesión"), l.pct, format!("reinicia {}", l.resets)));
+                }
+                if let Some(l) = &u.week {
+                    rows.push((format!("{name} · semana"), l.pct, format!("reinicia {}", l.resets)));
+                }
+            }
+            if !rows.is_empty() {
+                self.tip.show_bars(&mut self.text, &rows, cx, bottom, s);
+            } else {
+                let aviso = uso.and_then(|u| u.aviso).unwrap_or_else(|| "cargando…".into());
+                self.tip.show(&self.comp, &mut self.text, &format!("{name}\n{aviso}"), cx, bottom, s);
+            }
+            return;
+        }
         if self.items[i].kind == Kind::Claude {
             // Barras de color en vez de texto: más visual.
             if let Some(u) = &self.claude {
@@ -1024,6 +1074,11 @@ impl Dock {
 
     fn activate(&mut self, i: usize) {
         match self.items[i].kind {
+            Kind::Claude if self.items[i].acct.is_some() => {
+                // Otra cuenta: su página de uso.
+                let codex = self.items[i].acct.as_deref() == Some("codex");
+                return apps::launch(if codex { "https://chatgpt.com/codex/settings/usage" } else { "https://claude.ai/settings/usage" });
+            }
             Kind::Claude => return self.open_panel(PanelKind::Prod, i),
             Kind::Media => return self.open_panel(PanelKind::Media, i),
             Kind::Tray => return self.open_panel(PanelKind::Tray, i),
@@ -1300,7 +1355,10 @@ impl Dock {
                         }
                         self.draw_indicator(&rt, &brush, i, cx, sh as f32);
                     }
-                    Kind::Claude => self.draw_claude(&rt, &brush, rect, k),
+                    Kind::Claude => {
+                        let acct = self.items[i].acct.clone();
+                        self.draw_claude(&rt, &brush, rect, k, acct.as_deref())
+                    }
                     Kind::System => self.draw_system(&rt, &brush, rect, k),
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
                     Kind::Media => self.draw_media_tile(&dc, &brush, rect, k),
@@ -1358,8 +1416,8 @@ impl Dock {
     }
 
     /// Límites de Claude: sesión (5 h) arriba y semana abajo, con color según lo usado.
-    fn draw_claude(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
-        let n = self.attention_count();
+    fn draw_claude(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32, acct: Option<&str>) {
+        let n = if acct.is_none() { self.attention_count() } else { 0 };
         if n > 0 {
             let s = self.scale_dpi * k;
             let c = Vector2 { X: r.right + 3.0 * s, Y: r.top - 1.0 * s };
@@ -1377,10 +1435,33 @@ impl Dock {
         let wide = D2D_RECT_F { left: r.left - 5.0 * s, right: r.right + 5.0 * s, ..r };
         let half_top = D2D_RECT_F { bottom: r.top + h * 0.53, ..wide };
         let half_bot = D2D_RECT_F { top: r.top + h * 0.47, ..wide };
-        let (sess, week) = match &self.claude {
-            Some(u) => (u.session.as_ref().map(|l| l.pct), u.week.as_ref().map(|l| l.pct)),
-            None => (None, None),
+        let (sess, week) = match acct {
+            None => match &self.claude {
+                Some(u) => (u.session.as_ref().map(|l| l.pct), u.week.as_ref().map(|l| l.pct)),
+                None => (None, None),
+            },
+            Some(id) => match self.usos.iter().find(|(i, _)| i == id) {
+                Some((_, u)) => (u.session.as_ref().map(|l| l.pct), u.week.as_ref().map(|l| l.pct)),
+                None => (None, None),
+            },
         };
+        // Con varias cuentas, una rayita de su color debajo para distinguirlas.
+        if self.items.iter().filter(|it| it.kind == Kind::Claude).count() > 1 {
+            let col = match acct {
+                None => self.cuentas.iter().find(|c| c.principal).map(|c| c.color),
+                Some(id) => self.cuentas.iter().find(|c| c.id == id).map(|c| c.color),
+            }
+            .unwrap_or(0xD97757);
+            let cx = (r.left + r.right) / 2.0;
+            let y = r.bottom + 4.5 * s;
+            unsafe {
+                brush.SetColor(&hex(col, 1.0));
+                rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - 6.0 * s, top: y - 1.5 * s, right: cx + 6.0 * s, bottom: y + 1.5 * s }, radiusX: 1.5 * s, radiusY: 1.5 * s },
+                    brush,
+                );
+            }
+        }
         for (val, rect) in [(sess, half_top), (week, half_bot)] {
             unsafe {
                 match val {
@@ -1464,7 +1545,7 @@ impl Dock {
             PanelKind::Claude => (PANEL_W + DETAIL_W, self.panel_height()),
             PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
-            PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h()),
+            PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len())),
             PanelKind::Tray => {
                 let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
                 let _ = rows;
@@ -2577,7 +2658,7 @@ impl Dock {
                 self.focus_claude_app();
             }
             Hit::ProdDetail => {
-                if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude) {
+                if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude && it.acct.is_none()) {
                     self.panel.hide();
                     self.panel_kind = Some(PanelKind::Claude);
                     self.open_panel(PanelKind::Claude, i);
@@ -2591,7 +2672,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);

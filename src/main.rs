@@ -15,6 +15,7 @@ mod glasswin;
 mod config;
 mod control;
 mod cuenta;
+mod cuentas;
 mod medidor;
 mod icons;
 mod media;

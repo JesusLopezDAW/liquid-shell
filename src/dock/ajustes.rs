@@ -27,6 +27,8 @@ pub enum Opt {
     Productividad,
     Animaciones,
     Lupa,
+    /// Mostrar en el dock el widget de la cuenta n (Configuración › Cuentas).
+    Cuenta(u8),
 }
 
 /// Selectores de varias opciones.
@@ -51,19 +53,22 @@ const H_ELEMENTOS: f32 = TITLE_H + 4.0 * ROW_H + 8.0;
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
-const H_CUENTA: f32 = TITLE_H + 44.0 + 12.0 + 32.0 + 14.0;
+/// Tarjeta de cuentas: la principal, una fila por cuenta y los botones de sesión.
+fn h_cuentas(n: usize) -> f32 {
+    TITLE_H + 44.0 + 8.0 + n.max(1) as f32 * ROW_H + 8.0 + 32.0 + 14.0
+}
 const H_CONSUMO: f32 = TITLE_H + 3.0 * ROW_H + 8.0 + 60.0 + 8.0 + 18.0 + 12.0;
 
-fn left_h() -> f32 {
+fn left_h(_n: usize) -> f32 {
     H_ELEMENTOS + H_ISLA + H_SELECTOR + CC_GAP * 2.0
 }
 
-fn right_h() -> f32 {
-    H_CUENTA + H_CONSUMO + CC_GAP
+fn right_h(n: usize) -> f32 {
+    h_cuentas(n) + H_CONSUMO + CC_GAP
 }
 
-pub fn settings_h() -> f32 {
-    PANEL_PAD + 30.0 + left_h().max(right_h()) + PANEL_PAD
+pub fn settings_h(n: usize) -> f32 {
+    PANEL_PAD + 30.0 + left_h(n).max(right_h(n)) + PANEL_PAD
 }
 
 /// Número con coma decimal, como se escribe en español.
@@ -139,6 +144,8 @@ impl Dock {
         }
         self.panel.hide();
         self.cuenta = crate::cuenta::leer();
+        self.cuentas = crate::cuentas::detectar();
+        self.usos = crate::cuentas::USOS.lock().map(|g| g.clone()).unwrap_or_default();
         self.logout_confirm = false;
         self.sw.clear();
         self.segs.clear();
@@ -192,7 +199,9 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        for o in [Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa] {
+        let mut opts = vec![Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
+        opts.extend((0..self.cuentas.len().min(255)).map(|i| Opt::Cuenta(i as u8)));
+        for o in opts {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
             let (p, l) = self.sw.entry(o).or_insert((gfx::Muelle::apple(target, 0.4, 0.15, 0.002), gfx::Muelle::apple(0.0, 0.35, 0.15, 0.002)));
             if p.o != target {
@@ -231,6 +240,7 @@ impl Dock {
             Opt::Productividad => self.cfg.productividad,
             Opt::Animaciones => self.cfg.animaciones,
             Opt::Lupa => self.cfg.lupa,
+            Opt::Cuenta(i) => self.cuentas.get(i as usize).is_some_and(|c| c.visible),
         }
     }
 
@@ -251,6 +261,12 @@ impl Dock {
                     Opt::Productividad => self.cfg.productividad = !self.cfg.productividad,
                     Opt::Animaciones => self.cfg.animaciones = !self.cfg.animaciones,
                     Opt::Lupa => self.cfg.lupa = !self.cfg.lupa,
+                    Opt::Cuenta(i) => {
+                        if let Some(c) = self.cuentas.get_mut(i as usize) {
+                            c.visible = !c.visible;
+                        }
+                        crate::cuentas::guardar(&self.cuentas);
+                    }
                 }
                 self.apply_settings();
             }
@@ -269,6 +285,16 @@ impl Dock {
             Hit::Seg(Seg::Refresco, n) => {
                 self.cfg.refresco = [2, 5, 10][n.min(2)];
                 self.apply_settings();
+            }
+            Hit::AcctColor(i) => {
+                // Cada clic en el círculo pasa al siguiente color de la paleta.
+                if let Some(c) = self.cuentas.get_mut(i) {
+                    let p = &crate::cuentas::PALETA;
+                    let k = p.iter().position(|x| *x == c.color).map(|k| (k + 1) % p.len()).unwrap_or(0);
+                    c.color = p[k];
+                }
+                crate::cuentas::guardar(&self.cuentas);
+                self.invalidate();
             }
             Hit::AccLogin => {
                 self.panel.hide();
@@ -317,7 +343,8 @@ impl Dock {
             self.label(&rt, &brush, "Configuración", head, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             self.label(&rt, &brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), head, 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             y += 30.0 * s;
-            let bottom = y + left_h().max(right_h()) * s;
+            let n = self.cuentas.len();
+            let bottom = y + left_h(n).max(right_h(n)) * s;
             let (lx, rx) = (l, l + (COL_W + COL_GAP) * s);
             let cw = COL_W * s;
 
@@ -384,7 +411,7 @@ impl Dock {
             // --- Columna derecha ---
             let mut cy = y;
             self.draw_account(&rt, &brush, rx, cy, cw);
-            cy += H_CUENTA * s + gap;
+            cy += h_cuentas(self.cuentas.len()) * s + gap;
             let h_last = (bottom - cy) / s;
             let rc = self.card(&rt, &brush, rx, cy, cw, h_last, "Consumo", None);
             let rows = [
@@ -615,7 +642,8 @@ impl Dock {
         } else {
             ("Sin sesión", 0xFF9F0A)
         };
-        let rc = self.card(rt, brush, x, y, w, H_CUENTA, "Cuenta de Claude", Some(chip));
+        let n = self.cuentas.len();
+        let rc = self.card(rt, brush, x, y, w, h_cuentas(n), "Cuentas", Some(chip));
         // Avatar con la inicial, en el naranja de Claude.
         let c = Vector2 { X: rc.left + 34.0 * s, Y: rc.top + (TITLE_H + 22.0) * s };
         unsafe {
@@ -650,8 +678,27 @@ impl Dock {
             self.text.draw(rt, &f, &l1, D2D_RECT_F { left: tx, top: c.Y - 19.0 * s, right: tr, bottom: c.Y + 1.0 * s }, brush);
         }
         self.small(rt, brush, &l2, D2D_RECT_F { left: tx, top: c.Y + 1.0 * s, right: tr, bottom: c.Y + 19.0 * s }, ink(0.58));
-        // Botones
-        let by = rc.top + (TITLE_H + 44.0 + 12.0) * s;
+        // Una fila por cuenta: su color (clic para cambiarlo), qué es y si sale en el dock.
+        let row0 = rc.top + (TITLE_H + 44.0 + 8.0) * s;
+        unsafe {
+            brush.SetColor(&ink(0.08));
+            rt.FillRectangle(&D2D_RECT_F { left: rc.left + 14.0 * s, top: row0 - 5.0 * s, right: rc.right - 14.0 * s, bottom: row0 - 4.0 * s }, brush);
+        }
+        let usos = self.usos.clone();
+        for (i, c) in self.cuentas.clone().iter().enumerate() {
+            let top = row0 + i as f32 * ROW_H * s;
+            let g = if c.prov == crate::cuentas::Prov::Codex { '\u{E943}' } else { '\u{E8BD}' };
+            let sub = if c.principal {
+                "Principal: paneles de uso e isla".to_string()
+            } else {
+                usos.iter().find(|(id, _)| *id == c.id).and_then(|(_, u)| u.aviso.clone()).unwrap_or_else(|| c.detalle.clone())
+            };
+            self.switch_row(rt, brush, rc.left, rc.right, top, Opt::Cuenta(i as u8), g, c.color, &c.nombre, &sub, self.cfg.claude);
+            let bc = Vector2 { X: rc.left + 28.0 * s, Y: top + ROW_H / 2.0 * s };
+            self.hits.push((D2D_RECT_F { left: bc.X - 15.0 * s, top: bc.Y - 15.0 * s, right: bc.X + 15.0 * s, bottom: bc.Y + 15.0 * s }, Hit::AcctColor(i)));
+        }
+        // Botones (de la cuenta principal)
+        let by = row0 + n.max(1) as f32 * ROW_H * s + 8.0 * s;
         let bl = rc.left + 14.0 * s;
         let br = rc.right - 14.0 * s;
         if acc.sesion {

@@ -96,6 +96,8 @@ enum AlertKind {
     Song,
     Copied(String),
     Claude(u32),
+    /// Otra cuenta cerca del límite: (nombre, %, se reinicia).
+    Cuenta(String, u32, String),
     /// Una sesión de Claude Code ha terminado: (título, proyecto).
     ClaudeDone(String, String),
     /// Una sesión espera tu permiso: (título, proyecto).
@@ -150,6 +152,8 @@ pub struct Island {
     clips: Vec<String>,
     ignore_clip: bool,
     claude_alerted: u32,
+    /// Último aviso de límite de cada una de las otras cuentas (id → 80/90/100).
+    cuentas_alerted: std::collections::HashMap<String, u32>,
     last_track: String,
     eq_phase: f32,
     win_size: (i32, i32),
@@ -247,6 +251,7 @@ impl Island {
                 clips: Vec::new(),
                 ignore_clip: false,
                 claude_alerted: 0,
+                cuentas_alerted: Default::default(),
                 last_track: String::new(),
                 eq_phase: 0.0,
                 win_size: (0, 0),
@@ -587,6 +592,19 @@ impl Dock {
                 self.island.claude_alerted = level; // la sesión se reinició
             }
         }
+        // Las demás cuentas (otra de Claude, Codex): mismo aviso, con su nombre. La primera vez solo
+        // se apunta el nivel, para no avisar al arrancar de algo ya sabido.
+        let usos = if self.cfg.claude { self.usos.clone() } else { Vec::new() };
+        for (id, u) in usos {
+            let Some(l) = u.session.clone() else { continue };
+            let level = [100, 90, 80].into_iter().find(|&t| l.pct >= t).unwrap_or(0);
+            let prev = self.island.cuentas_alerted.get(&id).copied();
+            self.island.cuentas_alerted.insert(id.clone(), level);
+            if prev.is_some_and(|p| level > p) {
+                let name = self.cuentas.iter().find(|c| c.id == id).map(|c| c.nombre.clone()).unwrap_or(id);
+                self.island_alert(AlertKind::Cuenta(name, l.pct, l.resets), 6000);
+            }
+        }
         self.island_start_anim();
     }
 
@@ -691,7 +709,7 @@ impl Dock {
             IHit::Next => media::command(media::Cmd::Next),
             IHit::OpenMedia => self.open_media_app(),
             IHit::Claude => {
-                if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude) {
+                if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude && it.acct.is_none()) {
                     self.island_rest();
                     self.panel_from_island = true;
                     self.open_panel(PanelKind::Claude, i);
@@ -1097,6 +1115,15 @@ impl Dock {
                 let what = if cam { "Cámara en uso" } else { "Micrófono en uso" };
                 self.i_text(rt, brush, what, D2D_RECT_F { left: a.left + 36.0 * s, right: a.left + 170.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &app, D2D_RECT_F { left: a.left + 170.0 * s, right: a.right - 16.0 * s, ..a }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            }
+            AlertKind::Cuenta(name, p, resets) => {
+                let c = level_color(p as f32);
+                unsafe { brush.SetColor(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: alpha, ..c }) };
+                self.glyph(rt, brush, '\u{E7BA}', icon_box(28.0 * s), 18.0 * s);
+                let title = if p >= 100 { format!("{name}: sesión agotada") } else { format!("{name}: sesión al {p} %") };
+                let sub = if resets.is_empty() { String::new() } else { format!("Se reinicia {resets}") };
+                self.i_text(rt, brush, &title, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &sub, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Claude(p) => {
                 let c = level_color(p as f32);

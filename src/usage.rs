@@ -97,7 +97,7 @@ fn hm(t: i64) -> String {
 }
 
 /// "22:30" o "mar 14:00".
-fn reset_txt(t: i64, with_day: bool) -> String {
+pub(crate) fn reset_txt(t: i64, with_day: bool) -> String {
     let st = local(t);
     let h = format!("{:02}:{:02}", st.wHour, st.wMinute);
     if with_day { format!("{} {h}", DOW_SHORT[st.wDayOfWeek as usize % 7]) } else { h }
@@ -139,10 +139,10 @@ fn parse_iso(s: &str) -> Option<i64> {
 // HTTPS con WinHTTP (parte de Windows)
 // ---------------------------------------------------------------------------------------------
 
-struct Resp {
-    status: u32,
-    body: Vec<u8>,
-    retry_after: Option<u64>,
+pub(crate) struct Resp {
+    pub status: u32,
+    pub body: Vec<u8>,
+    pub retry_after: Option<u64>,
 }
 
 struct H(*mut core::ffi::c_void);
@@ -156,7 +156,7 @@ impl Drop for H {
     }
 }
 
-fn https(method: &str, host: &str, path: &str, headers: &str, body: Option<&[u8]>) -> Result<Resp, String> {
+pub(crate) fn https(method: &str, host: &str, path: &str, headers: &str, body: Option<&[u8]>) -> Result<Resp, String> {
     unsafe {
         let s = H(WinHttpOpen(&HSTRING::from("liquid-shell"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
         if s.0.is_null() {
@@ -226,10 +226,6 @@ struct FileCache {
     recs: Vec<Rec>,
 }
 
-fn projects_root() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude").join("projects")
-}
-
 /// Nombre del proyecto: la carpeta en la que se abrió la sesión (Claude Code guarda cada proyecto
 /// en `~/.claude/projects/<ruta con guiones>`). Así `vidrio\src` cuenta como vidrio, y una sesión
 /// que empezó en un espacio temporal y luego se movió de carpeta, también.
@@ -292,6 +288,11 @@ fn walk_jsonl(dir: &Path, cutoff: SystemTime, out: &mut Vec<(PathBuf, u64)>) {
 // ---------------------------------------------------------------------------------------------
 
 pub struct Collector {
+    /// Carpeta de configuración de Claude Code de esta cuenta (`~/.claude` o la de
+    /// `CLAUDE_CONFIG_DIR` de otra cuenta).
+    dir: PathBuf,
+    /// Dónde se guardan los últimos límites buenos de esta cuenta.
+    cache: PathBuf,
     files: HashMap<PathBuf, FileCache>,
     limits: Option<Value>,
     limits_at: Option<Instant>,
@@ -304,16 +305,21 @@ fn config_dir() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell")
 }
 
-fn creds_path() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude").join(".credentials.json")
-}
-
 impl Collector {
+    /// La cuenta de siempre (`~/.claude`).
     pub fn new() -> Self {
-        let good = std::fs::read_to_string(config_dir().join("ultimos_limites.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
-        Self { files: HashMap::new(), limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
+        Self::for_dir(PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude"), "ultimos_limites.json")
+    }
+
+    /// Una cuenta concreta: su carpeta de Claude Code y el nombre del archivo de últimos límites.
+    pub fn for_dir(dir: PathBuf, cache_name: &str) -> Self {
+        let cache = config_dir().join(cache_name);
+        let good = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok());
+        Self { dir, cache, files: HashMap::new(), limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
+    }
+
+    fn creds_path(&self) -> PathBuf {
+        self.dir.join(".credentials.json")
     }
 
     /// Todo junto, con la forma del antiguo servicio.
@@ -327,7 +333,7 @@ impl Collector {
     // --- Transcripciones ---------------------------------------------------------------------
 
     fn refresh_files(&mut self) {
-        let root = projects_root();
+        let root = self.dir.join("projects");
         let cutoff = SystemTime::now() - Duration::from_secs(8 * 86_400);
         let mut found = Vec::new();
         walk_jsonl(&root, cutoff, &mut found);
@@ -517,9 +523,9 @@ impl Collector {
                 self.good = Some(out.clone());
                 let dir = config_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                let tmp = dir.join("ultimos_limites.json.tmp");
+                let tmp = self.cache.with_extension("json.tmp");
                 if std::fs::write(&tmp, out.to_string()).is_ok() {
-                    let _ = std::fs::rename(&tmp, dir.join("ultimos_limites.json"));
+                    let _ = std::fs::rename(&tmp, &self.cache);
                 }
                 self.limits_wait = LIMITS_EVERY;
             }
@@ -530,8 +536,8 @@ impl Collector {
         out
     }
 
-    fn read_creds() -> Result<Value, String> {
-        let t = std::fs::read_to_string(creds_path()).map_err(|_| "no se encuentra el login de Claude Code".to_string())?;
+    fn read_creds(&self) -> Result<Value, String> {
+        let t = std::fs::read_to_string(self.creds_path()).map_err(|_| "no se encuentra el login de Claude Code".to_string())?;
         serde_json::from_str(&t).map_err(|_| "login de Claude Code ilegible".to_string())
     }
 
@@ -542,7 +548,7 @@ impl Collector {
                 return Err(e.clone());
             }
         }
-        let mut full = Self::read_creds()?;
+        let mut full = self.read_creds()?;
         let rt = full
             .get("claudeAiOauth")
             .and_then(|o| o.get("refreshToken"))
@@ -559,7 +565,7 @@ impl Collector {
                         last = "respuesta sin token".into();
                         continue;
                     };
-                    let path = creds_path();
+                    let path = self.creds_path();
                     let bak = path.with_extension("json.bak-liquid-shell");
                     if !bak.exists() {
                         let _ = std::fs::write(&bak, full.to_string());
@@ -598,7 +604,7 @@ impl Collector {
     }
 
     fn fetch_limits(&mut self) -> Result<Value, (String, Option<u64>)> {
-        let creds = Self::read_creds().map_err(|e| (e, None))?;
+        let creds = self.read_creds().map_err(|e| (e, None))?;
         let oauth = creds.get("claudeAiOauth").cloned().unwrap_or(Value::Null);
         let plan = oauth.get("subscriptionType").cloned().unwrap_or(Value::Null);
         let mut token = oauth.get("accessToken").and_then(|t| t.as_str()).ok_or(("sin sesión de Claude Code".to_string(), None))?.to_string();
