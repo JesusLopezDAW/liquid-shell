@@ -333,7 +333,39 @@ fn launch_via_explorer(target: &str) -> windows::core::Result<()> {
     }
 }
 
+/// Un .exe de una app de la Store (`...\WindowsApps\Paquete_ver_arq__editor\app.exe`) no se
+/// puede abrir directamente: hay que abrir su AUMID (`Familia!IdApp`, sacado del manifiesto).
+pub fn store_aumid(exe: &str) -> Option<String> {
+    let lower = exe.to_lowercase();
+    let idx = lower.find("\\windowsapps\\")?;
+    let rest = &exe[idx + "\\windowsapps\\".len()..];
+    let pkg = rest.split('\\').next()?; // SpotifyAB.SpotifyMusic_1.313.2972.0_x64__zpdnekdrzrea0
+    let name = pkg.split('_').next()?;
+    let publisher = pkg.rsplit("__").next()?;
+    let manifest = std::fs::read_to_string(Path::new(&exe[..idx + "\\windowsapps\\".len()]).join(pkg).join("AppxManifest.xml")).ok()?;
+    // Si hay varias aplicaciones, la que lanza este .exe; si no, la primera.
+    let file = Path::new(exe).file_name()?.to_string_lossy().to_lowercase();
+    let mut first = None;
+    for chunk in manifest.split("<Application ").skip(1) {
+        let head = chunk.split('>').next().unwrap_or("");
+        let attr = |k: &str| head.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).map(String::from);
+        let Some(id) = attr("Id") else { continue };
+        if first.is_none() {
+            first = Some(id.clone());
+        }
+        if attr("Executable").is_some_and(|e| e.to_lowercase().ends_with(&file)) {
+            return Some(format!("{name}_{publisher}!{id}"));
+        }
+    }
+    first.map(|id| format!("{name}_{publisher}!{id}"))
+}
+
 pub fn launch(target: &str) {
+    if target.to_lowercase().ends_with(".exe") {
+        if let Some(aumid) = store_aumid(target) {
+            return launch(&format!("shell:AppsFolder\\{aumid}"));
+        }
+    }
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if launch_via_explorer(target).is_ok() {

@@ -86,6 +86,7 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PanelKind {
     Claude,
+    Prod,
     Media,
     Tray,
 }
@@ -103,6 +104,9 @@ enum Hit {
     QuickSettings,
     Notifications,
     Device(usize),
+    Session(usize),
+    ProdDetail,
+    ProdOpenClaude,
 }
 
 /// Icono que se está arrastrando para reordenar.
@@ -210,6 +214,10 @@ pub struct Dock {
     vol_drag: bool,
     devices: Vec<crate::audio::Device>,
     pub island: island::Island,
+    activity_shared: crate::activity::Shared,
+    activity: crate::activity::Activity,
+    /// Sesiones terminadas que ya viste en el panel (id, hora de escritura): sin insignia.
+    seen: Vec<(String, std::time::SystemTime)>,
     // Orden y arrastre
     order: Vec<String>,
     drag: Option<Drag>,
@@ -217,7 +225,13 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub fn new(hwnd: HWND, own_pid: u32, claude_shared: ClaudeShared, media_shared: media::Shared) -> windows::core::Result<Self> {
+    pub fn new(
+        hwnd: HWND,
+        own_pid: u32,
+        claude_shared: ClaudeShared,
+        media_shared: media::Shared,
+        activity_shared: crate::activity::Shared,
+    ) -> windows::core::Result<Self> {
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
         let d2d: ID2D1Factory = comp.factory.cast()?;
@@ -277,6 +291,9 @@ impl Dock {
             vol_drag: false,
             devices: Vec::new(),
             island: island_init,
+            activity_shared,
+            activity: Default::default(),
+            seen: Vec::new(),
             order: crate::config::load_order(),
             drag: None,
             slide: HashMap::new(),
@@ -346,7 +363,7 @@ impl Dock {
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
         self.invalidate();
         self.island_data_changed();
-        if self.panel.visible() && self.panel_kind == Some(PanelKind::Claude) {
+        if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Prod)) {
             self.draw_panel();
         }
     }
@@ -373,6 +390,17 @@ impl Dock {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
             }
+        }
+    }
+
+    pub fn activity_changed(&mut self) {
+        let new = self.activity_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        let old = std::mem::replace(&mut self.activity, new);
+        self.activity_updated(old);
+        self.invalidate(); // insignia del elemento de Claude
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Prod) {
+            self.resize_panel();
+            self.draw_panel();
         }
     }
 
@@ -417,7 +445,15 @@ impl Dock {
             }
             let icon_source = match &w.key {
                 AppKey::Aumid(a) => format!("shell:AppsFolder\\{a}"),
-                AppKey::Exe(_) => w.exe.clone().unwrap_or_default(),
+                // Apps de la Store sin AUMID en la ventana (WhatsApp): su .exe está en una carpeta
+                // protegida; el icono y el nombre buenos salen de su AUMID.
+                AppKey::Exe(_) => {
+                    let exe = w.exe.clone().unwrap_or_default();
+                    match apps::store_aumid(&exe) {
+                        Some(a) => format!("shell:AppsFolder\\{a}"),
+                        None => exe,
+                    }
+                }
             };
             let fallback = w
                 .exe
@@ -837,12 +873,28 @@ impl Dock {
         let cx = wr.left + (fr.centers[i] * s).round() as i32;
         let icon_top = HEAD + PAD_Y - (fr.scales[i] - 1.0) * ICON;
         let bottom = wr.top + ((icon_top - 8.0) * s).round() as i32;
+        if self.items[i].kind == Kind::Claude {
+            // Barras de color en vez de texto: más visual.
+            if let Some(u) = &self.claude {
+                let mut rows = Vec::new();
+                if let Some(l) = &u.session {
+                    rows.push(("Sesión 5 h".to_string(), l.pct, format!("reinicia {}", l.resets)));
+                }
+                if let Some(l) = &u.week {
+                    rows.push(("Semana".to_string(), l.pct, format!("reinicia {}", l.resets)));
+                }
+                if !rows.is_empty() {
+                    self.tip.show_bars(&mut self.text, &rows, cx, bottom, s);
+                    return;
+                }
+            }
+        }
         self.tip.show(&self.comp, &mut self.text, &text, cx, bottom, s);
     }
 
     fn activate(&mut self, i: usize) {
         match self.items[i].kind {
-            Kind::Claude => return self.open_panel(PanelKind::Claude, i),
+            Kind::Claude => return self.open_panel(PanelKind::Prod, i),
             Kind::Media => return self.open_panel(PanelKind::Media, i),
             Kind::Tray => return self.open_panel(PanelKind::Tray, i),
             Kind::System => return apps::launch("taskmgr.exe"),
@@ -1157,8 +1209,30 @@ impl Dock {
         }
     }
 
+    /// Sesiones de Claude Code que te necesitan (permiso o tu respuesta) y aún no has visto.
+    pub fn attention_count(&self) -> usize {
+        self.activity
+            .sessions
+            .iter()
+            .filter(|s| s.waiting || (s.done && !self.seen.iter().any(|(id, t)| *id == s.id && *t == s.modified)))
+            .count()
+    }
+
     /// Límites de Claude: sesión (5 h) arriba y semana abajo, con color según lo usado.
     fn draw_claude(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let n = self.attention_count();
+        if n > 0 {
+            let s = self.scale_dpi * k;
+            let c = Vector2 { X: r.right + 3.0 * s, Y: r.top - 1.0 * s };
+            let waiting = self.activity.sessions.iter().any(|x| x.waiting);
+            unsafe {
+                brush.SetColor(&hex(if waiting { 0xFF6B6B } else { 0xFF9F0A }, 1.0));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 7.0 * s, radiusY: 7.0 * s }, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+            }
+            let br = D2D_RECT_F { left: c.X - 7.0 * s, top: c.Y - 7.0 * s, right: c.X + 7.0 * s, bottom: c.Y + 7.0 * s };
+            self.text_in(rt, brush, &n.to_string(), br, 9.5 * s, 700);
+        }
         let s = self.scale_dpi * k;
         let h = r.bottom - r.top;
         let wide = D2D_RECT_F { left: r.left - 5.0 * s, right: r.right + 5.0 * s, ..r };
@@ -1226,6 +1300,7 @@ impl Dock {
     fn panel_size(&mut self, kind: PanelKind) -> (f32, f32) {
         match kind {
             PanelKind::Claude => (PANEL_W, self.panel_height()),
+            PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
             PanelKind::Tray => {
                 let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
@@ -1293,6 +1368,7 @@ impl Dock {
         self.hits.clear();
         match self.panel_kind {
             Some(PanelKind::Claude) => self.draw_claude_panel(),
+            Some(PanelKind::Prod) => self.draw_prod_panel(),
             Some(PanelKind::Media) => self.draw_media_panel(),
             Some(PanelKind::Tray) => self.draw_tray_panel(),
             None => {}
@@ -1906,6 +1982,17 @@ impl Dock {
                 self.draw_panel();
             }
             Hit::VolBar => {}
+            Hit::Session(_) | Hit::ProdOpenClaude => {
+                self.panel.hide();
+                self.focus_claude_app();
+            }
+            Hit::ProdDetail => {
+                if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude) {
+                    self.panel.hide();
+                    self.panel_kind = Some(PanelKind::Claude);
+                    self.open_panel(PanelKind::Claude, i);
+                }
+            }
             Hit::Device(n) => {
                 if let Some(d) = self.devices.get(n) {
                     crate::audio::set_output(&d.id);
@@ -1945,6 +2032,161 @@ impl Dock {
         if !src.ends_with(".exe") {
             apps::launch(&format!("shell:AppsFolder\\{}", self.media.as_ref().map(|m| m.source.clone()).unwrap_or_default()));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Productividad: Claude Code y lo que te necesita
+// ---------------------------------------------------------------------------------------------
+
+const PROD_W: f32 = 344.0;
+
+impl Dock {
+    fn prod_lists(&self) -> (Vec<usize>, Vec<usize>) {
+        let need: Vec<usize> = (0..self.activity.sessions.len()).filter(|&i| {
+            let s = &self.activity.sessions[i];
+            s.waiting || s.done
+        }).collect();
+        let work: Vec<usize> = (0..self.activity.sessions.len()).filter(|&i| self.activity.sessions[i].working).collect();
+        (need, work)
+    }
+
+    fn prod_height(&self) -> f32 {
+        let (need, work) = self.prod_lists();
+        let mut h = PANEL_PAD + 28.0 + 2.0 * 40.0 + 10.0;
+        h += 22.0 + need.len().max(1) as f32 * 40.0 + 8.0;
+        if !work.is_empty() {
+            h += 22.0 + work.len() as f32 * 40.0 + 8.0;
+        }
+        h + 40.0 + PANEL_PAD
+    }
+
+    fn focus_claude_app(&mut self) {
+        for it in &self.items {
+            let is_claude = match &it.key {
+                Some(AppKey::Exe(e)) => e.ends_with("\\claude.exe"),
+                Some(AppKey::Aumid(a)) => a.to_lowercase().contains("claude"),
+                None => false,
+            };
+            if is_claude {
+                if let Some(h) = it.windows.last() {
+                    apps::focus(*h);
+                    return;
+                }
+            }
+        }
+        apps::launch("claude:");
+    }
+
+    fn draw_prod_panel(&mut self) {
+        let (pw, ph) = self.panel.glass.size();
+        let Ok(dc) = self.panel.glass.begin() else { return };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let s = self.scale_dpi;
+        let fg = color(0.97, 0.97, 0.98, 1.0);
+        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        let usage = self.claude.clone().unwrap_or_default();
+        let (need, work) = self.prod_lists();
+        let sessions = self.activity.sessions.clone();
+        // Al abrir el panel, lo terminado cuenta como visto (la insignia se apaga).
+        for x in &sessions {
+            if x.done && !self.seen.iter().any(|(id, t)| *id == x.id && *t == x.modified) {
+                self.seen.push((x.id.clone(), x.modified));
+            }
+        }
+        self.seen.retain(|(id, _)| sessions.iter().any(|x| x.id == *id));
+        self.invalidate();
+        unsafe {
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
+            let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
+            let mut y = PANEL_PAD * s;
+            let row = |y: f32, h: f32| D2D_RECT_F { left: l, top: y, right: r, bottom: y + h * s };
+            self.label(&rt, &brush, "Productividad", row(y, 22.0), 16.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let plan = usage.plan.clone().map(|p| format!("Claude {p}")).unwrap_or_else(|| "Claude".into());
+            self.label(&rt, &brush, &plan, row(y, 22.0), 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            y += 28.0 * s;
+
+            // Límites con barras de color
+            for (name, lim) in [("Sesión 5 h", &usage.session), ("Semana", &usage.week)] {
+                let pct = lim.as_ref().map(|l| l.pct).unwrap_or(0);
+                let c = level_color(pct as f32);
+                let txt = lim.as_ref().map(|l| format!("{name}  {} %", l.pct)).unwrap_or_else(|| format!("{name}  --"));
+                self.label(&rt, &brush, &txt, row(y, 18.0), 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                if let Some(l) = lim {
+                    self.label(&rt, &brush, &format!("reinicia {}", l.resets), row(y, 18.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+                }
+                let track = D2D_RECT_F { left: l, top: y + 22.0 * s, right: r, bottom: y + 28.0 * s };
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
+                brush.SetColor(&c);
+                let w = (r - l) * pct.min(100) as f32 / 100.0;
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: l + w.max(6.0 * s), ..track }, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
+                y += 40.0 * s;
+            }
+            y += 10.0 * s;
+
+            // Te necesitan / trabajando
+            let section = |this: &mut Dock, y: &mut f32, title: &str, idx: &[usize], empty: &str| {
+                this.label(&rt, &brush, title, D2D_RECT_F { left: l, top: *y, right: r, bottom: *y + 16.0 * s }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                *y += 22.0 * s;
+                if idx.is_empty() {
+                    this.label(&rt, &brush, empty, D2D_RECT_F { left: l, top: *y, right: r, bottom: *y + 34.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                    *y += 40.0 * s;
+                }
+                for &i in idx {
+                    let x = &sessions[i];
+                    let card = D2D_RECT_F { left: l - 6.0 * s, top: *y, right: r + 6.0 * s, bottom: *y + 36.0 * s };
+                    this.hits.push((card, Hit::Session(i)));
+                    let hover = this.panel_hover == Some(Hit::Session(i));
+                    brush.SetColor(&color(1.0, 1.0, 1.0, if hover { 0.14 } else { 0.06 }));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                    let (accent, g, state) = if x.waiting {
+                        (0xFF6B6B, '\u{E72E}', "espera tu permiso".to_string())
+                    } else if x.done {
+                        let mins = x.modified.elapsed().unwrap_or_default().as_secs() / 60;
+                        let when = if mins == 0 { "ahora".to_string() } else { format!("hace {mins} min") };
+                        (0xFF9F0A, '\u{E8BD}', format!("te toca responder · {when}"))
+                    } else {
+                        let secs = this.island_working_secs(&x.id);
+                        (0xE8825A, '\u{E895}', format!("trabajando · {}:{:02}", secs / 60, secs % 60))
+                    };
+                    brush.SetColor(&hex(accent, 1.0));
+                    this.glyph(&rt, &brush, g, D2D_RECT_F { left: card.left + 8.0 * s, right: card.left + 30.0 * s, ..card }, 14.0 * s);
+                    let title = if x.title.is_empty() { x.project.clone() } else { x.title.clone() };
+                    if let Some(f) = this.text.line(12.5 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&fg);
+                        this.text.draw(&rt, &f, &title, D2D_RECT_F { left: card.left + 36.0 * s, top: card.top + 3.0 * s, right: card.right - 8.0 * s, bottom: card.top + 19.0 * s }, &brush);
+                    }
+                    if let Some(f) = this.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        brush.SetColor(&hex(accent, 1.0));
+                        let sub = if x.project.is_empty() { state } else { format!("{} · {state}", x.project) };
+                        this.text.draw(&rt, &f, &sub, D2D_RECT_F { left: card.left + 36.0 * s, top: card.top + 18.0 * s, right: card.right - 8.0 * s, bottom: card.bottom - 3.0 * s }, &brush);
+                    }
+                    *y += 40.0 * s;
+                }
+                *y += 8.0 * s;
+            };
+            section(self, &mut y, "Te necesitan", &need, "Nada pendiente: ninguna sesión espera por ti");
+            if !work.is_empty() {
+                section(self, &mut y, "Trabajando", &work, "");
+            }
+
+            // Botones
+            let bw = (r - l - 8.0 * s) / 2.0;
+            for (n, (h, g, txt)) in [(Hit::ProdDetail, '\u{E9D2}', "Uso detallado"), (Hit::ProdOpenClaude, '\u{E8A7}', "Abrir Claude")].into_iter().enumerate() {
+                let x0 = l + n as f32 * (bw + 8.0 * s);
+                let br = D2D_RECT_F { left: x0, top: y, right: x0 + bw, bottom: y + 32.0 * s };
+                self.hits.push((br, h));
+                brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.16 } else { 0.08 }));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+                brush.SetColor(&fg);
+                self.glyph(&rt, &brush, g, D2D_RECT_F { left: x0 + 8.0 * s, right: x0 + 30.0 * s, ..br }, 13.0 * s);
+                self.label(&rt, &brush, txt, D2D_RECT_F { left: x0 + 30.0 * s, right: x0 + bw - 6.0 * s, ..br }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            }
+        }
+        let _ = self.panel.glass.end();
     }
 }
 

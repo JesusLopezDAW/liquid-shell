@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod apps;
 mod audio;
 mod claude;
@@ -138,6 +139,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             media::WM_MEDIA => {
                 with_dock(|d| d.media_updated());
+                LRESULT(0)
+            }
+            activity::WM_ACTIVITY => {
+                with_dock(|d| d.activity_changed());
                 LRESULT(0)
             }
             tray::WM_TRAY => {
@@ -314,10 +319,12 @@ fn main() -> windows::core::Result<()> {
         let pid = GetCurrentProcessId();
         let shared: claude::Shared = Default::default();
         let media_shared: media::Shared = Default::default();
-        let dock = Dock::new(hwnd, pid, shared.clone(), media_shared.clone())?;
+        let activity_shared: activity::Shared = Default::default();
+        let dock = Dock::new(hwnd, pid, shared.clone(), media_shared.clone(), activity_shared.clone())?;
         claude::spawn(hwnd, shared);
         media::spawn(hwnd, media_shared);
         tray::init(hwnd);
+        activity::spawn(hwnd, activity_shared);
         DOCK.with(|d| *d.borrow_mut() = Some(dock));
         with_dock(|d| {
             d.layout();

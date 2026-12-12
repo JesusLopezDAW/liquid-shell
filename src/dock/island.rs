@@ -1,9 +1,9 @@
 //! Dynamic Island: píldora negra arriba en el centro.
 //!
-//! - Compacta: lo que suena (carátula + ecualizador), la cuenta atrás de enfoque o el uso de Claude.
-//! - Expandida (ratón encima): música con controles, límites de Claude, temporizador de enfoque,
+//! - Compacta: Claude trabajando, lo que suena (carátula + ecualizador) o el uso de Claude.
+//! - Expandida (ratón encima): música con controles, límites de Claude, actividad,
 //!   historial del portapapeles y captura de pantalla.
-//! - Avisos: canción nueva, enfoque terminado, Claude cerca del límite, texto copiado.
+//! - Avisos: canción nueva, Claude terminado o esperando permiso, límite cerca, texto copiado.
 //! - Con una ventana maximizada se queda en una rayita para no tapar pestañas ni títulos.
 //!
 //! Es un submódulo del dock para compartir sus datos (música, Claude) y sus mapas de bits.
@@ -46,10 +46,11 @@ const CLASS: PCWSTR = w!("VidrioIsland");
 // Ventana fija (lógicos); la píldora se dibuja dentro, centrada arriba.
 const WIN_W: f32 = 480.0;
 const WIN_H: f32 = 260.0;
-const TOP: f32 = 6.0;
 const EXP_W: f32 = 464.0;
 const EXP_H: f32 = 156.0;
 const PAD: f32 = 16.0;
+/// Color de la isla (el mismo del velo del cristal).
+const ISLA: (f32, f32, f32) = (10.0 / 255.0, 10.0 / 255.0, 12.0 / 255.0);
 const CLIP_MAX: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,9 +70,6 @@ enum IHit {
     Next,
     OpenMedia,
     Claude,
-    Focus(u32),
-    FocusPause,
-    FocusStop,
     Clipboard,
     Capture,
     ClipItem(usize),
@@ -83,22 +81,16 @@ enum IHit {
 enum AlertKind {
     Song,
     Copied(String),
-    FocusDone,
     Claude(u32),
+    /// Una sesión de Claude Code ha terminado: (título, proyecto).
+    ClaudeDone(String, String),
+    /// Una sesión espera tu permiso: (título, proyecto).
+    ClaudeWaiting(String, String),
+    /// Micrófono o cámara empiezan a usarse: (app, es cámara).
+    Privacy(String, bool),
 }
 
-struct Focus {
-    total: Duration,
-    end: Instant,
-    /// Si está en pausa, lo que quedaba al pausar.
-    paused: Option<Duration>,
-}
 
-impl Focus {
-    fn left(&self) -> Duration {
-        self.paused.unwrap_or_else(|| self.end.saturating_duration_since(Instant::now()))
-    }
-}
 
 /// Muelle amortiguado (un poco de rebote, como en iOS).
 #[derive(Clone, Copy)]
@@ -112,7 +104,8 @@ impl Spring {
         let n = ((dt / 0.004).ceil() as usize).max(1);
         let h = dt / n as f32;
         for _ in 0..n {
-            let a = 380.0 * (target - self.x) - 30.0 * self.v;
+            // Casi crítico (amortiguación ~0.9): entra suave, con un rebote apenas perceptible.
+            let a = 210.0 * (target - self.x) - 26.0 * self.v;
             self.v += a * h;
             self.x += self.v * h;
         }
@@ -140,13 +133,14 @@ pub struct Island {
     hits: Vec<(D2D_RECT_F, IHit)>,
     region: (i32, i32),
     alert: Option<AlertKind>,
-    focus: Option<Focus>,
     clips: Vec<String>,
     ignore_clip: bool,
     claude_alerted: u32,
     last_track: String,
     eq_phase: f32,
     win_size: (i32, i32),
+    /// Desde cuándo trabaja cada sesión de Claude Code (por id).
+    working_since: std::collections::HashMap<String, Instant>,
 }
 
 fn forward(owner: HWND, msg: u32, lp: LPARAM) {
@@ -214,7 +208,8 @@ impl Island {
                 None,
             )?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, owner.0 as isize);
-            let glass = GlassWindow::new(comp, hwnd, Color { A: 242, R: 8, G: 8, B: 10 })?;
+            // Opaca: un notch de verdad es negro; así los "hombros" casan exactamente.
+            let glass = GlassWindow::new(comp, hwnd, Color { A: 255, R: 10, G: 10, B: 12 })?;
             let _ = AddClipboardFormatListener(hwnd);
             Ok(Self {
                 hwnd,
@@ -229,13 +224,13 @@ impl Island {
                 hits: Vec::new(),
                 region: (0, 0),
                 alert: None,
-                focus: None,
                 clips: Vec::new(),
                 ignore_clip: false,
                 claude_alerted: 0,
                 last_track: String::new(),
                 eq_phase: 0.0,
                 win_size: (0, 0),
+                working_since: std::collections::HashMap::new(),
             })
         }
     }
@@ -323,25 +318,110 @@ impl Dock {
         let isl = &self.island;
         match isl.mode {
             Mode::Hidden => (0.0, 0.0),
-            Mode::Mini => (150.0, 15.0),
-            Mode::Compact => {
-                if isl.focus.is_some() {
-                    (214.0, 32.0)
-                } else if self.media.as_ref().is_some_and(|m| m.playing) {
-                    (250.0, 32.0)
-                } else {
-                    (150.0, 32.0)
-                }
-            }
+            // Con una ventana maximizada: la misma píldora, algo más baja y estrecha.
+            Mode::Mini => (self.compact_w() - 24.0, 26.0),
+            Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
                 Some(AlertKind::Copied(_)) => (300.0, 38.0),
+                Some(AlertKind::Privacy(..)) => (300.0, 38.0),
                 Some(AlertKind::Song) => (360.0, 64.0),
                 _ => (340.0, 56.0),
             },
-            Mode::Expanded => (EXP_W, EXP_H),
+            Mode::Expanded => (EXP_W, EXP_H + self.activity_rows() as f32 * 24.0 + if self.activity_rows() > 0 { 8.0 } else { 0.0 }),
             Mode::Clipboard => {
                 let n = isl.clips.len().max(1) as f32;
                 (EXP_W, 52.0 + n * 32.0 + 10.0)
+            }
+        }
+    }
+
+    fn compact_w(&self) -> f32 {
+        let base = if self.claude_working().is_some() {
+            250.0
+        } else if self.media.as_ref().is_some_and(|m| m.playing) {
+            250.0
+        } else {
+            150.0
+        };
+        base + if self.privacy_active() { 22.0 } else { 0.0 }
+    }
+
+    /// La sesión de Claude Code que está trabajando (la más reciente).
+    fn claude_working(&self) -> Option<&crate::activity::Session> {
+        self.activity.sessions.iter().find(|s| s.working)
+    }
+
+    fn privacy_active(&self) -> bool {
+        !self.activity.mic.is_empty() || !self.activity.cam.is_empty()
+    }
+
+    fn activity_rows(&self) -> usize {
+        self.activity.sessions.len().min(3) + usize::from(self.privacy_active())
+    }
+
+    /// Nuevos datos de actividad: avisos de "Claude ha terminado" y de micrófono/cámara.
+    pub fn activity_updated(&mut self, old: crate::activity::Activity) {
+        let now = Instant::now();
+        let sessions = self.activity.sessions.clone();
+        for s in &sessions {
+            if s.working {
+                self.island.working_since.entry(s.id.clone()).or_insert(now);
+            } else if let Some(start) = self.island.working_since.remove(&s.id) {
+                let was = old.sessions.iter().any(|o| o.id == s.id && o.working);
+                // Solo avisa si trabajó un rato (no por cada respuesta corta).
+                if was && s.done && start.elapsed() > Duration::from_secs(20) {
+                    let title = if s.title.is_empty() { s.project.clone() } else { s.title.clone() };
+                    self.island_alert(AlertKind::ClaudeDone(title, s.project.clone()), 6000);
+                }
+            }
+        }
+        // Una sesión que se queda esperando tu permiso: aviso (más largo, es importante).
+        if let Some(w) = sessions.iter().find(|s| s.waiting && !old.sessions.iter().any(|o| o.id == s.id && o.waiting)) {
+            let title = if w.title.is_empty() { w.project.clone() } else { w.title.clone() };
+            self.island_alert(AlertKind::ClaudeWaiting(title, w.project.clone()), 9000);
+        }
+        let alive: Vec<String> = self.activity.sessions.iter().filter(|s| s.working).map(|s| s.id.clone()).collect();
+        self.island.working_since.retain(|k, _| alive.contains(k));
+        if let Some(app) = self.activity.cam.iter().find(|a| !old.cam.contains(a)) {
+            self.island_alert(AlertKind::Privacy(app.clone(), true), 3500);
+        } else if let Some(app) = self.activity.mic.iter().find(|a| !old.mic.contains(a)) {
+            self.island_alert(AlertKind::Privacy(app.clone(), false), 3500);
+        }
+        self.island_start_anim();
+    }
+
+    pub fn island_working_secs(&self, id: &str) -> u64 {
+        self.island.working_since.get(id).map(|t| t.elapsed().as_secs()).unwrap_or(0)
+    }
+
+    /// Indicador giratorio (Claude trabajando).
+    fn spinner(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, alpha: f32) {
+        let s = self.scale_dpi;
+        let t = self.island.eq_phase * 5.0;
+        unsafe {
+            for k in 0..8 {
+                let ang = t + k as f32 * std::f32::consts::TAU / 8.0;
+                let fade = ((k as f32 + (t * 8.0 / std::f32::consts::TAU).fract()) / 8.0).fract();
+                let _ = fade;
+                let a = 0.25 + 0.75 * (k as f32 / 7.0);
+                brush.SetColor(&hex(0xE8825A, a * alpha));
+                let p = Vector2 { X: cx + ang.cos() * r, Y: cy + ang.sin() * r };
+                rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 1.4 * s, radiusY: 1.4 * s }, brush);
+            }
+        }
+    }
+
+    /// Puntos de privacidad (naranja = micrófono, verde = cámara) pegados a la derecha.
+    fn privacy_dots(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, right: f32, cy: f32, alpha: f32) {
+        let s = self.scale_dpi;
+        let mut x = right - 6.0 * s;
+        unsafe {
+            for (on, c) in [(!self.activity.cam.is_empty(), 0x34C759), (!self.activity.mic.is_empty(), 0xFF9F0A)] {
+                if on {
+                    brush.SetColor(&hex(c, alpha));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: cy }, radiusX: 3.0 * s, radiusY: 3.0 * s }, brush);
+                    x -= 9.0 * s;
+                }
             }
         }
     }
@@ -451,18 +531,10 @@ impl Dock {
         }
     }
 
-    /// Cada segundo mientras hay temporizador de enfoque.
+    /// Cada segundo con la isla abierta y música sonando: avanza la barra de progreso.
     pub fn island_tick(&mut self) {
-        let done = self.island.focus.as_ref().is_some_and(|f| f.paused.is_none() && f.left().is_zero());
-        if done {
-            self.island.focus = None;
-            unsafe {
-                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
-            }
-            self.island_alert(AlertKind::FocusDone, 8000);
-        }
         let progress = self.island.mode == Mode::Expanded && self.media.as_ref().is_some_and(|m| m.playing);
-        if self.island.focus.is_none() && !progress {
+        if !progress {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ISLAND_TICK);
             }
@@ -551,22 +623,6 @@ impl Dock {
                     self.open_panel(PanelKind::Claude, i);
                 }
             }
-            IHit::Focus(min) => {
-                let total = Duration::from_secs(min as u64 * 60);
-                self.island.focus = Some(Focus { total, end: Instant::now() + total, paused: None });
-                unsafe {
-                    SetTimer(Some(self.hwnd), TIMER_ISLAND_TICK, 1000, None);
-                }
-            }
-            IHit::FocusPause => {
-                if let Some(f) = self.island.focus.as_mut() {
-                    match f.paused.take() {
-                        Some(left) => f.end = Instant::now() + left,
-                        None => f.paused = Some(f.end.saturating_duration_since(Instant::now())),
-                    }
-                }
-            }
-            IHit::FocusStop => self.island.focus = None,
             IHit::Clipboard => self.island_set_mode(Mode::Clipboard),
             IHit::ClipBack => self.island_set_mode(Mode::Expanded),
             IHit::ClipClear => {
@@ -604,8 +660,10 @@ impl Dock {
         self.island.w = isl_w;
         self.island.h = isl_h;
         let playing = self.media.as_ref().is_some_and(|m| m.playing);
-        let eq = playing
-            && ((self.island.mode == Mode::Compact && self.island.focus.is_none())
+        let spinning = self.claude_working().is_some()
+            && matches!(self.island.mode, Mode::Compact | Mode::Mini | Mode::Expanded);
+        let eq = spinning || playing
+            && ((matches!(self.island.mode, Mode::Compact | Mode::Mini) )
                 || (self.island.mode == Mode::Alert && matches!(self.island.alert, Some(AlertKind::Song))));
         if eq {
             self.island.eq_phase += dt;
@@ -652,12 +710,14 @@ impl Dock {
         }
         let pw = self.island.w.x.max(0.0) * s;
         let ph = self.island.h.x.max(0.0) * s;
-        // Cuelga del borde superior como un notch: arriba plana (las esquinas de arriba quedan
-        // fuera de la ventana) y abajo redondeada.
+        // Integrada en el borde de arriba, como un notch: arriba plana (las esquinas de arriba
+        // quedan fuera de la ventana), abajo redonda, y "hombros" cóncavos que la funden con el
+        // borde de la pantalla.
         let top = 0.0;
         let left = ((ww as f32 - pw) / 2.0).round();
-        let radius = if ph > 60.0 * s { 24.0 * s } else { (ph / 2.0).min(18.0 * s) };
+        let radius = if ph > 60.0 * s { 26.0 * s } else { ph / 2.0 };
         let _ = self.island.glass.set_capsule(left, -radius, pw.round(), ph.round() + radius, radius);
+        let rs = Self::shoulder_r(ph, s);
 
         // Región: solo la píldora recibe el ratón; el resto deja pasar los clics.
         let reg = (pw.round() as i32, ph.round() as i32);
@@ -669,12 +729,10 @@ impl Dock {
                 let rgn = if reg.0 < 2 || reg.1 < 2 {
                     CreateRoundRectRgn(0, 0, 0, 0, 0, 0)
                 } else {
-                    // En la rayita se amplía la zona sensible para poder alcanzarla con el ratón.
-                    let extra = if self.island.mode == Mode::Mini { (6.0 * s) as i32 } else { 0 };
-                    // Rectángulo (con los "hombros"): una región redondeada recortaría el borde
-                    // suavizado de la composición y se vería pixelado.
-                    let rs = Self::shoulder_r(ph, s).ceil() as i32 + 1;
-                    windows::Win32::Graphics::Gdi::CreateRectRgn(l - rs, 0, l + reg.0 + rs, top as i32 + reg.1 + 1 + extra)
+                    // Rectángulo desde el borde de arriba: una región redondeada recortaría el
+                    // borde suavizado de la composición y se vería pixelado.
+                    let r = rs.ceil() as i32 + 1;
+                    windows::Win32::Graphics::Gdi::CreateRectRgn(l - r, 0, l + reg.0 + r, top as i32 + reg.1 + 1)
                 };
                 SetWindowRgn(self.island.hwnd, Some(rgn), false);
             }
@@ -687,16 +745,16 @@ impl Dock {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             let Ok(brush) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None) else { return };
             if ph >= 2.0 {
-                // "Hombros": curvas cóncavas que funden la isla con el borde de la pantalla.
-                let rs = Self::shoulder_r(ph, s);
-                brush.SetColor(&color(0.031, 0.031, 0.039, 0.95));
+                // Mismo color que la isla (opaca), así no se nota la unión.
+                brush.SetColor(&color(ISLA.0, ISLA.1, ISLA.2, 1.0));
                 self.shoulder(&rt, &brush, left, rs, true);
                 self.shoulder(&rt, &brush, left + pw.round(), rs, false);
             }
             // El contenido aparece cuando la píldora casi ha llegado a su tamaño.
             let (tw, th) = self.island_target();
-            let gap = ((tw - self.island.w.x).abs() + (th - self.island.h.x).abs()) / 40.0;
+            let gap = ((tw - self.island.w.x).abs() + (th - self.island.h.x).abs()) / 70.0;
             let alpha = (1.0 - gap).clamp(0.0, 1.0);
+            let alpha = alpha * alpha * (3.0 - 2.0 * alpha); // curva suave
             if alpha > 0.02 {
                 let area = D2D_RECT_F { left, top, right: left + pw, bottom: top + ph };
                 match self.island.mode {
@@ -704,21 +762,7 @@ impl Dock {
                     Mode::Alert => self.island_alert_view(&dc, &rt, &brush, area, alpha),
                     Mode::Expanded => self.island_expanded(&dc, &rt, &brush, area, alpha),
                     Mode::Clipboard => self.island_clip_view(&rt, &brush, area, alpha),
-                    Mode::Mini => {
-                        // Rayita: un punto de color si suena algo o hay enfoque en marcha.
-                        let c = if self.island.focus.is_some() {
-                            Some(hex(0xFFB347, alpha))
-                        } else if self.media.as_ref().is_some_and(|m| m.playing) {
-                            Some(hex(0x5FD68A, alpha))
-                        } else {
-                            None
-                        };
-                        if let Some(c) = c {
-                            brush.SetColor(&c);
-                            let cx = left + pw - 10.0 * s;
-                            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: top + ph / 2.0 }, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
-                        }
-                    }
+                    Mode::Mini => self.island_compact(&dc, &rt, &brush, area, alpha),
                     Mode::Hidden => {}
                 }
             }
@@ -727,14 +771,19 @@ impl Dock {
     }
 
     fn shoulder_r(ph: f32, s: f32) -> f32 {
-        (ph * 0.6).min(12.0 * s).max(2.0)
+        (ph * 0.32).min(9.0 * s).max(1.0)
     }
 
     /// Esquina cóncava pegada arriba, a la izquierda (`left_side`) o a la derecha de `x`.
     fn shoulder(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, r: f32, left_side: bool) {
         use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
         use windows::Win32::Graphics::Direct2D::{D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE};
-        let (outer, sweep) = if left_side { (x - r, D2D1_SWEEP_DIRECTION_CLOCKWISE) } else { (x + r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE) };
+        // Se solapa medio píxel con la isla para que no quede una línea entre ambas.
+        let (outer, edge, sweep) = if left_side {
+            (x - r, x + 0.5, D2D1_SWEEP_DIRECTION_CLOCKWISE)
+        } else {
+            (x + r, x - 0.5, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE)
+        };
         unsafe {
             let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
             let Ok(sink) = geo.Open() else { return };
@@ -746,7 +795,8 @@ impl Dock {
                 sweepDirection: sweep,
                 arcSize: D2D1_ARC_SIZE_SMALL,
             });
-            sink.AddLine(Vector2 { X: x, Y: 0.0 });
+            sink.AddLine(Vector2 { X: edge, Y: r });
+            sink.AddLine(Vector2 { X: edge, Y: 0.0 });
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             let _ = sink.Close();
             rt.FillGeometry(&geo, brush, None);
@@ -790,16 +840,17 @@ impl Dock {
         let cy = (a.top + a.bottom) / 2.0;
         let fg = color(1.0, 1.0, 1.0, 0.95 * alpha);
         let muted = color(1.0, 1.0, 1.0, 0.55 * alpha);
-        if let Some(f) = &self.island.focus {
-            let left = f.left();
-            let frac = 1.0 - left.as_secs_f32() / f.total.as_secs_f32().max(1.0);
-            let paused = f.paused.is_some();
-            let c = windows_numerics::Vector2 { X: a.left + 20.0 * s, Y: cy };
-            let accent = hex(0xFFB347, alpha);
-            crate::gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, 8.0 * s, 2.5 * s, frac * 100.0, color(1.0, 1.0, 1.0, 0.15 * alpha), accent);
-            let label = if paused { "En pausa" } else { "Enfoque" };
-            self.i_text(rt, brush, label, D2D_RECT_F { left: a.left + 36.0 * s, right: a.right - 70.0 * s, ..a }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-            self.i_text(rt, brush, &fmt_left(left), D2D_RECT_F { right: a.right - 14.0 * s, left: a.right - 90.0 * s, ..a }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, hex(0xFFB347, alpha));
+        let mut a = a;
+        if self.privacy_active() {
+            self.privacy_dots(rt, brush, a.right - 10.0 * s, cy, alpha);
+            a.right -= 20.0 * s;
+        }
+        if let Some(w) = self.claude_working().cloned() {
+            self.spinner(rt, brush, a.left + 18.0 * s, cy, 5.5 * s, alpha);
+            let name = if w.project.is_empty() { "Claude".to_string() } else { format!("Claude · {}", w.project) };
+            self.i_text(rt, brush, &name, D2D_RECT_F { left: a.left + 32.0 * s, right: a.right - 56.0 * s, ..a }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let secs = self.island.working_since.get(&w.id).map(|t| t.elapsed()).unwrap_or_default();
+            self.i_text(rt, brush, &fmt_left(secs), D2D_RECT_F { left: a.right - 60.0 * s, right: a.right - 14.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, hex(0xE8825A, alpha));
             return;
         }
         if let Some(m) = self.media.clone().filter(|m| m.playing) {
@@ -863,11 +914,27 @@ impl Dock {
                 self.i_text(rt, brush, &m.artist, D2D_RECT_F { left: tx, top: cy, right: a.right - 40.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                 self.eq_bars(rt, brush, a.right - 24.0 * s, cy, alpha);
             }
-            AlertKind::FocusDone => {
-                unsafe { brush.SetColor(&hex(0xFFB347, alpha)) };
-                self.glyph(rt, brush, '\u{E916}', icon_box(28.0 * s), 18.0 * s);
-                self.i_text(rt, brush, "Enfoque completado", D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-                self.i_text(rt, brush, "Tómate un descanso de 5 minutos", D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            AlertKind::ClaudeDone(title, project) => {
+                unsafe { brush.SetColor(&hex(0x5FD68A, alpha)) };
+                self.glyph(rt, brush, '\u{E930}', icon_box(28.0 * s), 18.0 * s);
+                let head = if project.is_empty() { "Claude ha terminado".to_string() } else { format!("Claude ha terminado en {project}") };
+                self.i_text(rt, brush, &head, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &title, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            AlertKind::ClaudeWaiting(title, project) => {
+                unsafe { brush.SetColor(&hex(0xFF6B6B, alpha)) };
+                self.glyph(rt, brush, '\u{E72E}', icon_box(28.0 * s), 18.0 * s);
+                let head = if project.is_empty() { "Claude espera tu permiso".to_string() } else { format!("Claude espera tu permiso en {project}") };
+                self.i_text(rt, brush, &head, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &title, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            AlertKind::Privacy(app, cam) => {
+                let c = if cam { 0x34C759 } else { 0xFF9F0A };
+                unsafe { brush.SetColor(&hex(c, alpha)) };
+                self.glyph(rt, brush, if cam { '\u{E714}' } else { '\u{E720}' }, icon_box(18.0 * s), 13.0 * s);
+                let what = if cam { "Cámara en uso" } else { "Micrófono en uso" };
+                self.i_text(rt, brush, what, D2D_RECT_F { left: a.left + 36.0 * s, right: a.left + 170.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &app, D2D_RECT_F { left: a.left + 170.0 * s, right: a.right - 16.0 * s, ..a }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             }
             AlertKind::Claude(p) => {
                 let c = level_color(p as f32);
@@ -979,8 +1046,52 @@ impl Dock {
             }
         }
 
-        // --- Fila inferior: enfoque, portapapeles, captura ---
-        let y = t + 80.0 * s;
+        // --- Fila inferior: portapapeles, captura ---
+        // --- Actividad: sesiones de Claude Code y micrófono/cámara ---
+        let mut y = t + 80.0 * s;
+        if self.activity_rows() > 0 {
+            unsafe {
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.08 * alpha));
+                rt.FillRectangle(&D2D_RECT_F { left: l, top: y - 8.0 * s, right: r, bottom: y - 7.0 * s }, brush);
+            }
+            let sessions: Vec<crate::activity::Session> = self.activity.sessions.iter().take(3).cloned().collect();
+            for ses in &sessions {
+                let row = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s };
+                let cy = y + 11.0 * s;
+                if ses.working {
+                    self.spinner(rt, brush, l + 7.0 * s, cy, 4.5 * s, alpha);
+                } else {
+                    unsafe { brush.SetColor(&hex(0x5FD68A, alpha)) };
+                    self.glyph(rt, brush, '\u{E73E}', D2D_RECT_F { left: l - 2.0 * s, right: l + 16.0 * s, ..row }, 11.0 * s);
+                }
+                let title = if ses.title.is_empty() { ses.project.clone() } else { ses.title.clone() };
+                self.i_text(rt, brush, &title, D2D_RECT_F { left: l + 22.0 * s, right: r - 150.0 * s, ..row }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                let state = if ses.working {
+                    let secs = self.island.working_since.get(&ses.id).map(|t| t.elapsed()).unwrap_or_default();
+                    format!("{} · trabajando {}", ses.project, fmt_left(secs))
+                } else {
+                    let mins = ses.modified.elapsed().unwrap_or_default().as_secs() / 60;
+                    let when = if mins == 0 { "ahora".to_string() } else { format!("hace {mins} min") };
+                    format!("{} · terminó {when}", ses.project)
+                };
+                self.i_text(rt, brush, &state, D2D_RECT_F { left: r - 150.0 * s, ..row }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, if ses.working { hex(0xE8825A, alpha) } else { muted });
+                y += 24.0 * s;
+            }
+            if self.privacy_active() {
+                let row = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s };
+                self.privacy_dots(rt, brush, l + 10.0 * s, y + 11.0 * s, alpha);
+                let mut parts = Vec::new();
+                if !self.activity.mic.is_empty() {
+                    parts.push(format!("Micrófono: {}", self.activity.mic.join(", ")));
+                }
+                if !self.activity.cam.is_empty() {
+                    parts.push(format!("Cámara: {}", self.activity.cam.join(", ")));
+                }
+                self.i_text(rt, brush, &parts.join("   ·   "), D2D_RECT_F { left: l + 22.0 * s, ..row }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                y += 24.0 * s;
+            }
+            y += 8.0 * s;
+        }
         unsafe {
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.08 * alpha));
             rt.FillRectangle(&D2D_RECT_F { left: l, top: y - 8.0 * s, right: r, bottom: y - 7.0 * s }, brush);
@@ -1001,22 +1112,9 @@ impl Dock {
             this.i_text(rt, brush, label, D2D_RECT_F { left: tl, right: br.right - 8.0 * s, ..br }, 12.0, 600, if g.is_some() { DWRITE_TEXT_ALIGNMENT_LEADING } else { DWRITE_TEXT_ALIGNMENT_CENTER }, c);
             br.right + 6.0 * s
         };
-        match self.island.focus.as_ref().map(|f| (f.left(), f.paused.is_some())) {
-            Some((left, paused)) => {
-                x = chip(self, x, IHit::FocusPause, Some(if paused { '\u{E768}' } else { '\u{E769}' }), &fmt_left(left), 84.0, true);
-                x = chip(self, x, IHit::FocusStop, Some('\u{E71A}'), "Parar", 72.0, false);
-            }
-            None => {
-                x = chip(self, x, IHit::Focus(25), Some('\u{E916}'), "25 min", 80.0, true);
-                x = chip(self, x, IHit::Focus(50), None, "50", 40.0, false);
-                x = chip(self, x, IHit::Focus(5), None, "5", 34.0, false);
-            }
-        }
         let n = self.island.clips.len();
-        let right_start = r - (122.0 + 6.0 + 86.0) * s;
-        x = x.max(right_start);
         x = chip(self, x, IHit::Clipboard, Some('\u{E77F}'), &format!("Copiados · {n}"), 122.0, false);
-        x = chip(self, x, IHit::Capture, Some('\u{E722}'), "Captura", 86.0, false);
+        let _ = chip(self, x, IHit::Capture, Some('\u{E722}'), "Captura", 86.0, false);
     }
 
     fn island_clip_view(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, a: D2D_RECT_F, alpha: f32) {

@@ -156,6 +156,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 close(st);
                 Some(LRESULT(0))
             }
+            // Impr Pant con una ventana de Vidrio delante: como Vidrio es administrador, el atajo de
+            // Windows no la ve; se abre la captura desde aquí.
+            WM_KEYUP | WM_SYSKEYUP if wp.0 == 0x2C => {
+                crate::apps::launch("ms-screenclip:");
+                Some(LRESULT(0))
+            }
             WM_KEYDOWN if wp.0 == 0x1B => {
                 close(st);
                 Some(LRESULT(0))

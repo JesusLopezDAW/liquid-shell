@@ -108,7 +108,27 @@ pub fn explorer_tray() -> Option<HWND> {
     None
 }
 
+/// Diagnóstico: si existe `%APPDATA%\\vidrio\\tray-debug`, se anota cada mensaje de la bandeja.
+fn debug_log(data: &TrayData) {
+    let dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("vidrio");
+    if !dir.join("tray-debug").exists() {
+        return;
+    }
+    let n = &data.nid;
+    let owner = HWND(n.hwnd as usize as _);
+    let exe = crate::apps::window_exe(owner).unwrap_or_default();
+    let line = format!(
+        "msg={} exe={} uid={} flags={:#x} cb={:#x} icon={:#x} state={:#x}/{:#x} ver={} tip={}\n",
+        data.message, exe, n.uid, n.flags, n.callback, n.hicon, n.state, n.state_mask, n.version, wide(&n.tip)
+    );
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tray-debug.log")) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 fn handle_notify(data: &TrayData) -> bool {
+    debug_log(data);
     let n = &data.nid;
     let owner = HWND(n.hwnd as usize as _);
     let guid = (n.flags & NIF_GUID != 0).then_some(n.guid);
@@ -264,8 +284,46 @@ pub fn init(dock: HWND) {
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, dock, icons: Vec::new(), seq: 0 }));
         keep_on_top();
+        ask_icons();
+    }
+}
+
+/// Pide a todas las apps que vuelvan a registrar sus iconos (`TaskbarCreated`).
+/// El aviso general de Windows no llega a las ventanas "solo mensajes" (`HWND_MESSAGE`), que es
+/// donde muchas apps (Vanguard, Spotify...) reciben los avisos de su icono: se manda una a una.
+fn ask_icons() {
+    unsafe {
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        let _ = PostMessageW(Some(HWND_BROADCAST), created, WPARAM(0), LPARAM(0));
+        let me = GetCurrentProcessId();
+        let explorer = explorer_tray().map(|h| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            pid
+        });
+        let send = |h: HWND| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != 0 && pid != me && Some(pid) != explorer {
+                let _ = PostMessageW(Some(h), created, WPARAM(0), LPARAM(0));
+            }
+        };
+        // Ventanas normales
+        let mut tops: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> windows::core::BOOL {
+            unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+            windows::core::BOOL(1)
+        }
+        let _ = EnumWindows(Some(cb), LPARAM(&mut tops as *mut _ as isize));
+        tops.into_iter().for_each(send);
+        // Ventanas "solo mensajes"
+        let mut after: Option<HWND> = None;
+        while let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), after, None, None) {
+            if h.is_invalid() {
+                break;
+            }
+            send(h);
+            after = Some(h);
+        }
     }
 }
 

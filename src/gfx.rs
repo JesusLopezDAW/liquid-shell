@@ -31,12 +31,12 @@ pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
     )
 }
 
-/// Verde < 50 %, amarillo < 80 %, rojo a partir de ahí.
+/// Verde < 50 %, amarillo anaranjado < 80 %, rojo a partir de ahí.
 pub fn level_color(pct: f32) -> D2D1_COLOR_F {
     if pct >= 80.0 {
         hex(0xFF6B6B, 1.0)
     } else if pct >= 50.0 {
-        hex(0xF5C542, 1.0)
+        hex(0xFFB347, 1.0)
     } else {
         hex(0x5FD68A, 1.0)
     }

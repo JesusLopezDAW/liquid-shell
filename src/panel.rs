@@ -90,6 +90,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 forward(msg, lp);
                 LRESULT(0)
             }
+            // Impr Pant con una ventana de Vidrio delante: como Vidrio es administrador, el atajo de
+            // Windows no la ve; se abre la captura desde aquí.
+            WM_KEYUP | WM_SYSKEYUP if wp.0 == 0x2C => {
+                crate::apps::launch("ms-screenclip:");
+                LRESULT(0)
+            }
             WM_KEYDOWN if wp.0 == 0x1B => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 LRESULT(0)
