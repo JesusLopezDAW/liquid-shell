@@ -271,8 +271,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// Comparación de rutas sin distinguir mayúsculas (Windows).
+trait PathEq {
+    fn eq_ignore_ascii_case_path(&self, other: &std::path::Path) -> bool;
+}
+impl PathEq for std::path::Path {
+    fn eq_ignore_ascii_case_path(&self, other: &std::path::Path) -> bool {
+        self.to_string_lossy().eq_ignore_ascii_case(&other.to_string_lossy())
+    }
+}
+
 fn main() -> windows::core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Abierto a mano (menú Inicio) sin permisos de administrador: si es la copia instalada y existe
+    // su tarea de inicio, se le pasa el testigo para que arranque elevado y sin avisos de UAC.
+    if !unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() } && !args.iter().any(|a| a.starts_with("--")) {
+        let installed = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
+            .join(r"Programs\liquid-shell\liquid-shell.exe");
+        let me = std::env::current_exe().ok();
+        if me.as_deref().is_some_and(|m| m.eq_ignore_ascii_case_path(&installed)) {
+            use std::os::windows::process::CommandExt;
+            let ok = std::process::Command::new("schtasks")
+                .args(["/run", "/tn", r"\liquid-shell\liquid-shell"])
+                .creation_flags(0x0800_0000)
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                return Ok(());
+            }
+        }
+    }
     // Diagnóstico: `liquid-shell --uso-json <archivo>` guarda los datos de uso de Claude y sale.
     if let Some(i) = args.iter().position(|a| a == "--uso-json") {
         let v = usage::Collector::new().collect();

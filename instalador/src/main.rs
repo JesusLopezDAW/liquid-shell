@@ -236,6 +236,22 @@ fn report_issue(error: &str) {
     open(&url);
 }
 
+/// Acceso directo del menú Inicio (para abrir liquid-shell a mano si se cierra).
+fn start_menu_link() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Start Menu\Programs\liquid-shell.lnk")
+}
+
+fn create_shortcut(exe: &Path) {
+    let link = start_menu_link();
+    let ps = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.WorkingDirectory='{}'; $s.Description='liquid-shell · by {PUBLISHER}'; $s.Save()",
+        link.display(),
+        exe.display(),
+        exe.parent().map(|p| p.display().to_string()).unwrap_or_default()
+    );
+    run("powershell", &["-NoProfile", "-Command", &ps]);
+}
+
 fn task_xml(exe: &Path, user: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -335,6 +351,7 @@ fn install(opts: Options, step: &dyn Fn(usize)) -> Result<(), String> {
     }
 
     step(4);
+    create_shortcut(&exe);
     let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell";
     let setup = dir.join("liquid-shell-setup.exe");
     reg_set_str(HKEY_CURRENT_USER, key, "DisplayName", "liquid-shell");
@@ -376,6 +393,7 @@ fn uninstall(step: &dyn Fn(usize)) -> Result<(), String> {
         apply_cursors();
     }
     step(3);
+    let _ = std::fs::remove_file(start_menu_link());
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell"));
     }
@@ -490,6 +508,59 @@ impl App {
         self.rr(rt, brush, r, 12.0, c);
         self.text(rt, brush, label, r, 14.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER, rgba(255, 255, 255, 1.0));
         self.hits.push((r, h));
+    }
+
+    /// Logotipo: icono de cristal + "liquid" (blanco, grueso) + "shell" (fino, degradado).
+    fn logo(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32) {
+        let s = self.scale;
+        unsafe {
+            // Icono (el mismo dibujo que assets/icono.ico).
+            let ic = D2D_RECT_F { left: x, top: y, right: x + 44.0 * s, bottom: y + 44.0 * s };
+            self.rr(rt, brush, ic, 11.0, rgba(34, 35, 46, 1.0));
+            brush.SetColor(&rgba(255, 255, 255, 0.22));
+            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ic, radiusX: 11.0 * s, radiusY: 11.0 * s }, brush, 1.0 * s, None);
+            let cx = x + 22.0 * s;
+            self.rr(rt, brush, D2D_RECT_F { left: cx - 8.5 * s, top: y + 7.0 * s, right: cx + 8.5 * s, bottom: y + 13.0 * s }, 3.0, rgba(4, 4, 6, 1.0));
+            brush.SetColor(&rgba(95, 214, 138, 1.0));
+            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx + 5.5 * s, Y: y + 10.0 * s }, radiusX: 1.2 * s, radiusY: 1.2 * s }, brush);
+            let dock = D2D_RECT_F { left: x + 7.0 * s, top: y + 27.0 * s, right: x + 37.0 * s, bottom: y + 37.0 * s };
+            self.rr(rt, brush, dock, 5.0, rgba(255, 255, 255, 0.20));
+            for (i, c) in [rgba(232, 130, 90, 1.0), rgba(122, 162, 247, 1.0), rgba(95, 214, 138, 1.0)].iter().enumerate() {
+                let x0 = x + 10.0 * s + i as f32 * 8.5 * s;
+                self.rr(rt, brush, D2D_RECT_F { left: x0, top: y + 29.0 * s, right: x0 + 6.5 * s, bottom: y + 35.0 * s }, 1.8, *c);
+            }
+            // Palabras
+            let make = |weight: i32| {
+                self.dw.CreateTextFormat(w!("Segoe UI Variable Display"), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 34.0 * s, w!("es-es")).ok()
+            };
+            let (Some(bold), Some(light)) = (make(800), make(300)) else { return };
+            let a: Vec<u16> = "liquid".encode_utf16().collect();
+            let b: Vec<u16> = "shell".encode_utf16().collect();
+            let tx = x + 56.0 * s;
+            let Ok(la) = self.dw.CreateTextLayout(&a, &bold, 1000.0, 100.0) else { return };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = la.GetMetrics(&mut m);
+            let ty = y - 4.0 * s;
+            brush.SetColor(&rgba(255, 255, 255, 1.0));
+            rt.DrawTextLayout(Vector2 { X: tx, Y: ty }, &la, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            let Ok(lb) = self.dw.CreateTextLayout(&b, &light, 1000.0, 100.0) else { return };
+            let mut mb = DWRITE_TEXT_METRICS::default();
+            let _ = lb.GetMetrics(&mut mb);
+            let bx = tx + m.widthIncludingTrailingWhitespace + 1.0 * s;
+            let stops = [
+                windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP { position: 0.0, color: rgba(255, 150, 105, 1.0) },
+                windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP { position: 1.0, color: rgba(122, 162, 247, 1.0) },
+            ];
+            if let Ok(coll) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 { X: bx, Y: ty },
+                    endPoint: Vector2 { X: bx + mb.width, Y: ty + mb.height },
+                };
+                if let Ok(grad) = rt.CreateLinearGradientBrush(&props, None, &coll) {
+                    rt.DrawTextLayout(Vector2 { X: bx, Y: ty }, &lb, &grad, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+            }
+        }
     }
 
     /// Miniatura de liquid-shell: pantalla con la isla arriba y el dock abajo.
@@ -622,7 +693,7 @@ impl App {
 
             // Cabecera
             let top0 = CAPTION * s + 10.0 * s;
-            self.text(&rt, &brush, "liquid-shell", D2D_RECT_F { left: l, top: top0, right: r, bottom: top0 + 46.0 * s }, 34.0, 800, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+            self.logo(&rt, &brush, l, top0 + 2.0 * s);
             self.text(&rt, &brush, "Dock de cristal, Dynamic Island y", D2D_RECT_F { left: l, top: top0 + 46.0 * s, right: r, bottom: top0 + 66.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             self.text(&rt, &brush, "centro de control para Windows 11", D2D_RECT_F { left: l, top: top0 + 64.0 * s, right: r, bottom: top0 + 84.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             self.text(&rt, &brush, "by JESUS LOPEZ DEV", D2D_RECT_F { left: l, top: top0 + 86.0 * s, right: r, bottom: top0 + 106.0 * s }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, accent);
@@ -658,7 +729,13 @@ impl App {
                         self.text(&rt, &brush, "liquid-shell está abierto: se cerrará un momento y volverá a abrirse solo.", D2D_RECT_F { top: inner.bottom - 62.0 * s, bottom: inner.bottom - 42.0 * s, ..inner }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 179, 71, 1.0));
                     }
                     if let Some(old) = &self.installed {
-                        let txt = if old == VERSION { format!("Ya tienes la v{VERSION}: se reinstalará") } else { format!("Instalada v{old}  →  nueva v{VERSION}") };
+                        let txt = if old.is_empty() {
+                            format!("Se actualizará a la v{VERSION}")
+                        } else if old == VERSION {
+                            format!("Ya tienes la v{VERSION}: se reinstalará")
+                        } else {
+                            format!("Instalada v{old}  →  nueva v{VERSION}")
+                        };
                         self.text(&rt, &brush, &txt, D2D_RECT_F { top: inner.bottom - 84.0 * s, bottom: inner.bottom - 64.0 * s, ..inner }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(122, 162, 247, 1.0));
                     }
                     let login = if creds_exist() { "Claude: sesión de Claude Code encontrada" } else { "Claude: al terminar podrás iniciar sesión para ver tus límites" };
@@ -1012,7 +1089,7 @@ fn main() -> windows::core::Result<()> {
             Err(_) => (d2d.CreateHwndRenderTarget(&props(D2D1_ALPHA_MODE_IGNORE), &hprops).ok(), false),
         };
         let installed = install_dir().join("liquid-shell.exe").exists().then(|| {
-            reg_get_str(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell", "DisplayVersion").unwrap_or_else(|| "anterior".into())
+            reg_get_str(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell", "DisplayVersion").unwrap_or_default()
         });
         // Recordar las opciones de la instalación anterior.
         let autostart = installed.is_none() || run("schtasks", &["/query", "/tn", "\\liquid-shell\\liquid-shell"]).0;
