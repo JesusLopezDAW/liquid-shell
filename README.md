@@ -1,83 +1,95 @@
+<div align="center">
+
+<img src="assets/icono.png" width="112" alt="liquid-shell">
+
 # liquid-shell
+
+**El escritorio de Windows 11, en cristal: dock flotante, Dynamic Island y centro de control.**
+Nativo, ligero y pensado para trabajar con Claude.
+
+[![Descargar](https://img.shields.io/github/v/release/JesusLopezDAW/liquid-shell?label=descargar&color=E8825A&style=for-the-badge)](https://github.com/JesusLopezDAW/liquid-shell/releases/latest)
+[![Estrellas](https://img.shields.io/github/stars/JesusLopezDAW/liquid-shell?color=7AA2F7&style=for-the-badge)](https://github.com/JesusLopezDAW/liquid-shell/stargazers)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-5FD68A?style=for-the-badge)](#autor-y-licencia)
 
 **by JESUS LOPEZ DEV**
 
-Shell nativo y ligero para Windows 11 con estilo *Liquid Glass*: un dock flotante de cristal, una Dynamic Island y un centro de control que sustituyen a la barra de tareas, con todas sus funciones pero más cómodas y productivas, y pensado para trabajar con Claude.
+</div>
 
-Escrito en Rust sobre Win32, Direct2D/DirectWrite y `Windows.UI.Composition` (desenfoque real con `HostBackdropBrush`). Sin Electron ni WebView: unos 65 MB de RAM y sin temporizadores rápidos cuando no hay animaciones.
+---
+
+## Por qué liquid-shell
+
+|                         | liquid-shell                    | Shells hechos con webs (WebView) |
+|-------------------------|---------------------------------|----------------------------------|
+| Memoria                 | **~57 MB**                      | cientos de MB (~1 GB medido)     |
+| CPU en reposo           | **~0 %**                        | variable                         |
+| Tecnología              | Rust + Win32 + Direct2D         | navegador incrustado             |
+| Dynamic Island          | ✓                               | —                                |
+| Uso y límites de Claude | ✓                               | —                                |
+
+Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja, reloj, sonido, notificaciones) y añade lo que le falta. Si se cierra o falla, la barra de Windows vuelve sola.
 
 ## Instalación
 
-1. Descarga **`liquid-shell-setup.exe`** de la última versión en [Releases](https://github.com/JesusLopezDAW/liquid-shell/releases/latest).
+1. Descarga **`liquid-shell-setup.exe`** de la [última versión](https://github.com/JesusLopezDAW/liquid-shell/releases/latest).
 2. Ábrelo, acepta el aviso de administrador y pulsa **Instalar**. Tarda unos segundos.
-   - Elige si quieres que arranque con Windows (recomendado), los cursores estilo Mac y, si lo tienes, desactivar Seelen UI.
-   - Para ver los límites de tu plan de Claude hace falta haber iniciado sesión en Claude Code una vez; si no, el instalador te ofrece hacerlo al terminar.
-3. Listo: el dock y la isla aparecen solos.
+3. Listo: el dock y la isla aparecen solos y arrancan con Windows.
 
-No necesita nada más (ni Python, ni Rust). Se instala en `%LOCALAPPDATA%\Programs\liquid-shell` y se desinstala desde **Configuración › Aplicaciones › Aplicaciones instaladas**, como cualquier programa: devuelve la barra de tareas y los cursores originales. Si liquid-shell se cierra o falla, la barra de tareas de Windows vuelve a aparecer sola.
-
-**Desde el código**: `powershell -ExecutionPolicy Bypass -File instalar.ps1` compila y abre el mismo instalador (instala Rust si hace falta).
+- No necesita nada más (ni Python, ni Rust, ni runtimes).
+- Para ver los límites de tu plan de Claude hay que haber iniciado sesión en [Claude Code](https://claude.com/product/claude-code) una vez; el instalador te ayuda si no.
+- Para actualizar, abre el instalador de la versión nueva: detecta la instalada y la sustituye.
+- Se desinstala desde **Configuración › Aplicaciones › Aplicaciones instaladas**, y devuelve la barra de tareas y los cursores originales.
 
 ## Funciones
 
-**Dock**
-- Apps fijadas y ventanas abiertas agrupadas por app (también las de la Microsoft Store, con su icono y nombre), con indicador de la activa.
-- Magnificación al pasar el ratón, como en macOS; se esconde cuando una ventana lo tapa.
-- Reordenar arrastrando; menú del clic derecho para abrir, fijar, cambiar de ventana o cerrar.
+### Dock
+- Apps fijadas y ventanas abiertas agrupadas por app (también las de la Microsoft Store), con indicador de la activa.
+- Magnificación al pasar el ratón, como en macOS. Se esconde cuando una ventana lo tapa.
+- Reordena arrastrando; clic derecho para abrir, fijar, cambiar de ventana o cerrar.
+- CPU y RAM en anillos, reloj y fecha.
 
-**Elementos del dock**
-- **Claude**: porcentaje de sesión (5 h) y semana; el ratón encima muestra barras de color (verde, ámbar, rojo). Un clic abre **Productividad**: sesiones de Claude Code que te esperan (permiso o tu respuesta) o que están trabajando, con insignia en el dock.
-- **Uso detallado de Claude**: límites con estimación de cuándo llegas al 100 %, reparto semanal por producto, restablecimientos gratis disponibles, y la **semana de tu plan** (de reinicio a reinicio) con detalle por día o de la semana entera: tokens, respuestas, proyectos y modelos (de Claude Code en este PC).
-- **CPU y RAM** en anillos.
-- **Centro de control**: Wi-Fi y Bluetooth (o red y Configuración si no hay adaptador), lo que suena, modo oscuro, captura, notificaciones, brillo del monitor (DDC/CI), sonido con selector de salida y las apps en segundo plano (iconos de la bandeja, con su clic y su menú).
-- **Reloj** y fecha.
+### Dynamic Island
+- **Cerrada**: integrada en el borde superior; muestra a Claude trabajando con el tiempo que lleva, lo que suena (carátula y ecualizador) o tu uso de Claude, con transiciones animadas.
+- **Abierta** (ratón encima): música con progreso y controles, límites de Claude, actividad de tus sesiones de Claude Code, micrófono/cámara en uso, historial del portapapeles y captura.
+- **Avisos**: canción nueva, «Claude ha terminado», «Claude espera tu permiso», límite cerca, texto copiado, micrófono o cámara en uso.
 
-**Dynamic Island** (arriba, integrada en el borde de la pantalla)
-- Cerrada: Claude trabajando con el tiempo que lleva, lo que suena (carátula y ecualizador), o tu uso de Claude; con transición animada entre estados.
-- Abierta (ratón encima): música con progreso y controles, límites de Claude, actividad de tus sesiones de Claude Code, micrófono/cámara en uso, historial del portapapeles (solo en memoria; respeta lo que los gestores de contraseñas marcan como privado) y captura.
-- Avisos: canción nueva, «Claude ha terminado», «Claude espera tu permiso», límite cerca, texto copiado, micrófono o cámara en uso.
+### Claude
+- Límites de sesión (5 h) y semana con barras de color y estimación de cuándo llegas al 100 %.
+- **Productividad**: qué sesiones de Claude Code te esperan (permiso o tu respuesta) y cuáles trabajan, con insignia en el dock.
+- **Uso detallado**: la semana de tu plan (de reinicio a reinicio), por día o completa, con proyectos y modelos; reparto por producto; restablecimientos gratis.
 
-**Cursores estilo Mac** (opcionales): flecha, mano, texto y rueda de espera animada, dibujados por `tools/cursores.py`.
+### Centro de control
+Wi-Fi y Bluetooth, lo que suena, modo oscuro, captura, notificaciones, brillo del monitor, sonido con selector de salida y las apps en segundo plano (bandeja) con su clic y su menú.
 
-## Datos de Claude
+### Extras
+Cursores estilo Mac (opcionales) e icono y marca propios.
 
-liquid-shell calcula el uso de Claude él mismo (`src/usage.rs`), sin servicios aparte:
-- lee las transcripciones de Claude Code (`~/.claude/projects`) de forma incremental para el detalle por día, proyecto y modelo;
-- consulta los límites del plan a Anthropic con el inicio de sesión de Claude Code (`~/.claude/.credentials.json`) y lo renueva cuando caduca; como mucho una consulta cada 5 minutos (Anthropic admite unas 30 por hora);
-- guarda los últimos límites buenos en `%APPDATA%\liquid-shell` para mostrarlos al arrancar o si no hay conexión.
+## Privacidad
 
-Nada sale del PC salvo esas consultas a Anthropic.
+- Todo se calcula en tu PC. Lo único que sale es la consulta de tus límites a Anthropic, con tu propio inicio de sesión de Claude Code, como mucho una vez cada 5 minutos.
+- El portapapeles se guarda solo en memoria y respeta lo que los gestores de contraseñas marcan como privado.
+- Sin telemetría.
 
-## Desarrollo
+## Compilar desde el código
+
+Requiere Windows 11 y Rust (edición 2024).
 
 ```powershell
-cargo build --release
-.\tools\empaquetar.ps1                     # crea dist\liquid-shell-setup.exe
-.\target\release\liquid-shell.exe                 # arranca (oculta la barra de tareas)
-.\target\release\liquid-shell.exe --quit          # cierra la instancia abierta y devuelve la barra
-.\target\release\liquid-shell.exe --keep-taskbar  # sin ocultar la barra nativa
+git clone https://github.com/JesusLopezDAW/liquid-shell.git
+cd liquid-shell
+.\instalar.ps1                 # compila y abre el instalador (instala Rust si falta)
 ```
 
-liquid-shell corre como administrador para poder manejar también ventanas elevadas (Administrador de tareas). Para probar con clics simulados hay que lanzarlo sin elevar: Windows bloquea la entrada simulada hacia procesos elevados.
-
-Estructura:
-- `src/dock.rs` dock y paneles; `src/dock/island.rs` Dynamic Island.
-- `src/tray.rs` bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía todo a la de explorer).
-- `src/media.rs` música (controles multimedia del sistema), `src/audio.rs` volumen y salidas, `src/control.rs` centro de control.
-- `src/activity.rs` sesiones de Claude Code y micrófono/cámara; `src/usage.rs` y `src/claude.rs` uso y límites de Claude.
-- `instalador/` el instalador gráfico (lleva dentro el programa ya compilado).
-- `src/glasswin.rs`, `src/gfx.rs` cristal y dibujo.
-
-Configuración en `%APPDATA%\liquid-shell\`: `fijadas.txt` (apps fijadas; la primera vez se copian de la barra de Windows) y `orden.txt` (orden de los iconos).
+Más detalles para desarrollar en [CONTRIBUTING.md](CONTRIBUTING.md). Lo que viene después, en [ROADMAP.md](ROADMAP.md).
 
 ## Contribuir
 
-¿Te gusta? Dale una ⭐ al repositorio: ayuda a que más gente lo encuentre.
+¿Te gusta? **Dale una ⭐**: ayuda a que más gente lo encuentre.
 
-- **Ideas o fallos**: abre un [issue](https://github.com/JesusLopezDAW/liquid-shell/issues) contando qué esperabas y qué pasó (con captura si es visual).
-- **Mejoras**: haz un fork, crea una rama y abre una pull request. Las reviso todas antes de aceptarlas.
-- Más detalles en [CONTRIBUTING.md](CONTRIBUTING.md).
+- **¿Una idea?** Abre una [propuesta](https://github.com/JesusLopezDAW/liquid-shell/issues/new?template=propuesta.md).
+- **¿Algo falla?** Abre un [informe de fallo](https://github.com/JesusLopezDAW/liquid-shell/issues/new?template=fallo.md) (o usa «Avisar del fallo» en el instalador).
+- **¿Quieres programarlo tú?** Haz un fork y abre una pull request. Las reviso todas.
 
 ## Autor y licencia
 
-Creado por **JESUS LOPEZ DEV** ([JesusLopezDAW](https://github.com/JesusLopezDAW)). Licencia MIT.
+Creado por **JESUS LOPEZ DEV** ([@JesusLopezDAW](https://github.com/JesusLopezDAW)). Licencia MIT.
