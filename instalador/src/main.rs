@@ -175,6 +175,60 @@ fn close_running() {
     }
 }
 
+/// ¿Sigue vivo algún proceso con ese nombre?
+fn process_alive(name: &str) -> bool {
+    let (_, out) = run("tasklist", &["/fi", &format!("imagename eq {name}"), "/fo", "csv", "/nh"]);
+    out.to_lowercase().contains(&name.to_lowercase())
+}
+
+/// Escribe un archivo que quizá está en uso: espera a que se libere y, si sigue bloqueado,
+/// aparta el viejo con otro nombre (Windows deja renombrar un programa abierto) y escribe el nuevo.
+fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    for _ in 0..30 {
+        if !process_alive("liquid-shell.exe") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut last = None;
+    for _ in 0..10 {
+        match std::fs::write(path, data) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    let old = path.with_extension("exe.old");
+    let _ = std::fs::remove_file(&old);
+    if std::fs::rename(path, &old).is_ok() {
+        return std::fs::write(path, data);
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("archivo en uso")))
+}
+
+/// Texto para una URL (application/x-www-form-urlencoded).
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Abre una issue nueva en GitHub con el fallo ya descrito (sin el nombre de usuario en las rutas).
+fn report_issue(error: &str) {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let clean = if profile.is_empty() { error.to_string() } else { error.replace(&profile, "%USERPROFILE%") };
+    let build = run("cmd", &["/c", "ver"]).1.trim().to_string();
+    let body = format!(
+        "**Qué pasó**\n\nEl instalador mostró: `{clean}`\n\n**Qué estaba haciendo**\n\n(cuéntalo aquí)\n\n**Versión**\n\n- liquid-shell {VERSION}\n- {build}\n"
+    );
+    let url = format!("{REPO}/issues/new?title={}&labels=bug&body={}", url_encode("Fallo al instalar"), url_encode(&body));
+    open(&url);
+}
+
 fn task_xml(exe: &Path, user: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -210,7 +264,7 @@ fn install(opts: Options, step: &dyn Fn(usize)) -> Result<(), String> {
     step(1);
     std::fs::create_dir_all(dir.join("cursores")).map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
     let exe = dir.join("liquid-shell.exe");
-    std::fs::write(&exe, EXE).map_err(|e| format!("No se pudo copiar el programa: {e}"))?;
+    write_replacing(&exe, EXE).map_err(|e| format!("No se pudo copiar el programa: {e}"))?;
     for (name, data) in CURSORES {
         let _ = std::fs::write(dir.join("cursores").join(name), data);
     }
@@ -349,6 +403,7 @@ enum Hit {
     Ideas,
     Login,
     Uninstall,
+    Report,
 }
 
 struct App {
@@ -542,7 +597,7 @@ impl App {
                 Screen::Failed(e) => {
                     self.text(&rt, &brush, "No se pudo completar", D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 107, 107, 1.0));
                     self.text(&rt, &brush, &e, D2D_RECT_F { top: inner.top + 46.0 * s, bottom: inner.top + 90.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 200.0 * s, ..bottom_row }, "Avisar del fallo", Hit::Ideas, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 200.0 * s, ..bottom_row }, "Avisar del fallo", Hit::Report, false);
                     self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Cerrar", Hit::Close, true);
                 }
             }
@@ -584,6 +639,11 @@ impl App {
             },
             Hit::Star => open(REPO),
             Hit::Ideas => open(&format!("{REPO}/issues")),
+            Hit::Report => {
+                if let Screen::Failed(e) = &self.screen {
+                    report_issue(e);
+                }
+            }
             Hit::Login => {
                 // Claude Code: si está instalado, se abre para hacer /login; si no, su página.
                 let (has, _) = run("where", &["claude"]);
