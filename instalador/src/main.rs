@@ -13,10 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -36,6 +38,9 @@ const WM_DONE: u32 = 0x8000 + 2;
 const NO_WINDOW: u32 = 0x0800_0000;
 /// Prefijo de los problemas conocidos (con solución): se muestran como aviso, no como fallo.
 const AVISO: &str = "AVISO|";
+/// Alto de la barra de título propia (lógicos).
+const CAPTION: f32 = 34.0;
+const TIMER_ANIM: usize = 1;
 
 // El programa y los cursores van dentro del instalador.
 static EXE: &[u8] = include_bytes!("../../target/release/liquid-shell.exe");
@@ -416,6 +421,7 @@ enum Hit {
     Uninstall,
     Report,
     Retry,
+    Minimize,
 }
 
 struct App {
@@ -432,6 +438,14 @@ struct App {
     scale: f32,
     /// liquid-shell estaba en marcha al abrir el instalador.
     running: bool,
+    /// Versión ya instalada (si la hay).
+    installed: Option<String>,
+    /// Animaciones: interruptores, barra de progreso y aparición.
+    anim: [f32; 3],
+    progress: f32,
+    fade: f32,
+    /// La ventana es translúcida (acrílico de Windows detrás).
+    glass: bool,
 }
 
 thread_local! {
@@ -478,6 +492,87 @@ impl App {
         self.hits.push((r, h));
     }
 
+    /// Miniatura de liquid-shell: pantalla con la isla arriba y el dock abajo.
+    fn preview(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F) {
+        let s = self.scale;
+        unsafe {
+            self.rr(rt, brush, r, 12.0, rgba(30, 34, 52, 1.0));
+            // Fondo de escritorio: dos luces suaves.
+            for (fx, fy, rad, c) in [(0.2, 0.25, 90.0, rgba(232, 130, 90, 0.10)), (0.85, 0.7, 100.0, rgba(122, 162, 247, 0.10))] {
+                for k in 0..5 {
+                    let f = 1.0 - k as f32 / 5.0;
+                    brush.SetColor(&c);
+                    let rr = rad * s * f;
+                    rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: r.left + (r.right - r.left) * fx, Y: r.top + (r.bottom - r.top) * fy }, radiusX: rr, radiusY: rr }, brush);
+                    rt.PopAxisAlignedClip();
+                }
+            }
+            let cx = (r.left + r.right) / 2.0;
+            // Isla
+            self.rr(rt, brush, D2D_RECT_F { left: cx - 34.0 * s, top: r.top + 7.0 * s, right: cx + 34.0 * s, bottom: r.top + 19.0 * s }, 6.0, rgba(6, 6, 8, 1.0));
+            brush.SetColor(&rgba(95, 214, 138, 1.0));
+            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx + 26.0 * s, Y: r.top + 13.0 * s }, radiusX: 2.2 * s, radiusY: 2.2 * s }, brush);
+            // Dock
+            let dw = 150.0 * s;
+            let dock = D2D_RECT_F { left: cx - dw / 2.0, top: r.bottom - 30.0 * s, right: cx + dw / 2.0, bottom: r.bottom - 8.0 * s };
+            self.rr(rt, brush, dock, 8.0, rgba(255, 255, 255, 0.16));
+            let cols = [rgba(240, 185, 60, 1.0), rgba(66, 133, 244, 1.0), rgba(40, 140, 230, 1.0), rgba(232, 130, 90, 1.0), rgba(30, 215, 96, 1.0), rgba(95, 214, 138, 0.9), rgba(255, 255, 255, 0.85)];
+            let n = cols.len() as f32;
+            let step = (dw - 16.0 * s) / n;
+            for (i, c) in cols.iter().enumerate() {
+                let x0 = dock.left + 8.0 * s + step * i as f32 + 2.0 * s;
+                self.rr(rt, brush, D2D_RECT_F { left: x0, top: dock.top + 4.0 * s, right: x0 + step - 4.0 * s, bottom: dock.bottom - 4.0 * s }, 3.5, *c);
+            }
+        }
+    }
+
+    /// Interruptor con animación (0 = apagado, 1 = encendido).
+    fn switch(&self, rt: &ID2D1HwndRenderTarget, brush: &ID2D1SolidColorBrush, sw: D2D_RECT_F, t: f32) {
+        let s = self.scale;
+        let off = rgba(255, 255, 255, 0.18);
+        let on = rgba(52, 199, 89, 1.0);
+        let c = D2D1_COLOR_F { r: off.r + (on.r - off.r) * t, g: off.g + (on.g - off.g) * t, b: off.b + (on.b - off.b) * t, a: off.a + (on.a - off.a) * t };
+        self.rr(rt, brush, sw, 13.0, c);
+        let kx = sw.left + 13.0 * s + (sw.right - sw.left - 26.0 * s) * t;
+        unsafe {
+            brush.SetColor(&rgba(255, 255, 255, 1.0));
+            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: kx, Y: (sw.top + sw.bottom) / 2.0 }, radiusX: 10.5 * s, radiusY: 10.5 * s }, brush);
+        }
+    }
+
+    /// Avanza las animaciones. Devuelve `true` si siguen moviéndose.
+    fn animate(&mut self) -> bool {
+        let targets = [self.opts.autostart, self.opts.cursors, self.opts.seelen.unwrap_or(false)];
+        let mut moving = false;
+        for (a, t) in self.anim.iter_mut().zip(targets) {
+            let goal = if t { 1.0 } else { 0.0 };
+            *a += (goal - *a) * 0.28;
+            if (goal - *a).abs() < 0.01 {
+                *a = goal;
+            } else {
+                moving = true;
+            }
+        }
+        let steps = if self.uninstall_mode { UNSTEPS.len() } else { STEPS.len() } as f32;
+        let goal = match self.screen {
+            Screen::Working => (self.step as f32 + 0.6) / steps,
+            Screen::Done | Screen::Uninstalled => 1.0,
+            _ => 0.0,
+        };
+        self.progress += (goal - self.progress) * 0.18;
+        if (goal - self.progress).abs() > 0.002 {
+            moving = true;
+        } else {
+            self.progress = goal;
+        }
+        if self.fade < 1.0 {
+            self.fade = (self.fade + 0.12).min(1.0);
+            moving = true;
+        }
+        moving
+    }
+
     fn paint(&mut self) {
         let Some(rt) = self.rt.clone() else { return };
         let s = self.scale;
@@ -489,7 +584,9 @@ impl App {
         self.hits.clear();
         unsafe {
             rt.BeginDraw();
-            rt.Clear(Some(&rgba(16, 16, 21, 1.0)));
+            // Fondo de cristal: velo oscuro translúcido sobre el acrílico de Windows (si la ventana
+            // no admite transparencia, queda opaco y se ve igual de bien).
+            rt.Clear(Some(&rgba(14, 14, 19, if self.glass { 0.78 } else { 1.0 })));
             let Ok(brush) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 1.0), None) else { return };
             // Luces de fondo (cristal)
             for (cx, cy, rad, c) in [(0.15, 0.0, 260.0, rgba(232, 130, 90, 0.16)), (0.95, 0.15, 230.0, rgba(122, 162, 247, 0.14)), (0.5, 1.05, 300.0, rgba(95, 214, 138, 0.06))] {
@@ -506,13 +603,32 @@ impl App {
             let muted = rgba(255, 255, 255, 0.60);
             let accent = rgba(232, 130, 90, 1.0);
 
-            // Cabecera
-            self.text(&rt, &brush, "liquid-shell", D2D_RECT_F { left: l, top: 30.0 * s, right: r, bottom: 76.0 * s }, 34.0, 800, DWRITE_TEXT_ALIGNMENT_LEADING, white);
-            self.text(&rt, &brush, "Dock de cristal, Dynamic Island y centro de control para Windows 11", D2D_RECT_F { left: l, top: 76.0 * s, right: r, bottom: 98.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
-            self.text(&rt, &brush, "by JESUS LOPEZ DEV", D2D_RECT_F { left: l, top: 98.0 * s, right: r, bottom: 120.0 * s }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, accent);
-            self.text(&rt, &brush, &format!("v{VERSION}"), D2D_RECT_F { left: l, top: 30.0 * s, right: r, bottom: 50.0 * s }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            // Barra de título propia: nombre y botones de minimizar y cerrar.
+            let cap_title = match (&self.screen, self.uninstall_mode) {
+                (_, true) => "Desinstalar liquid-shell",
+                _ if self.installed.is_some() => "Actualizar liquid-shell",
+                _ => "Instalar liquid-shell",
+            };
+            self.text(&rt, &brush, cap_title, D2D_RECT_F { left: 18.0 * s, top: 0.0, right: w * 0.6, bottom: CAPTION * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 255, 255, 0.55));
+            for (i, (hit, glyph)) in [(Hit::Minimize, "\u{2013}"), (Hit::Close, "\u{2715}")].into_iter().enumerate() {
+                let br = D2D_RECT_F { left: w - (2 - i) as f32 * 46.0 * s, top: 0.0, right: w - (1 - i) as f32 * 46.0 * s, bottom: CAPTION * s };
+                if self.hover == Some(hit) {
+                    brush.SetColor(&if hit == Hit::Close { rgba(232, 17, 35, 0.9) } else { rgba(255, 255, 255, 0.10) });
+                    rt.FillRectangle(&br, &brush);
+                }
+                self.text(&rt, &brush, glyph, br, 12.0, 400, DWRITE_TEXT_ALIGNMENT_CENTER, white);
+                self.hits.push((br, hit));
+            }
 
-            let card = D2D_RECT_F { left: l, top: 140.0 * s, right: r, bottom: h - 96.0 * s };
+            // Cabecera
+            let top0 = CAPTION * s + 10.0 * s;
+            self.text(&rt, &brush, "liquid-shell", D2D_RECT_F { left: l, top: top0, right: r, bottom: top0 + 46.0 * s }, 34.0, 800, DWRITE_TEXT_ALIGNMENT_LEADING, white);
+            self.text(&rt, &brush, "Dock de cristal, Dynamic Island y", D2D_RECT_F { left: l, top: top0 + 46.0 * s, right: r, bottom: top0 + 66.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            self.text(&rt, &brush, "centro de control para Windows 11", D2D_RECT_F { left: l, top: top0 + 64.0 * s, right: r, bottom: top0 + 84.0 * s }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            self.text(&rt, &brush, "by JESUS LOPEZ DEV", D2D_RECT_F { left: l, top: top0 + 86.0 * s, right: r, bottom: top0 + 106.0 * s }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, accent);
+            self.preview(&rt, &brush, D2D_RECT_F { left: r - 236.0 * s, top: top0 + 2.0 * s, right: r, bottom: top0 + 114.0 * s });
+
+            let card = D2D_RECT_F { left: l, top: top0 + 128.0 * s, right: r, bottom: h - 96.0 * s };
             self.rr(&rt, &brush, card, 16.0, rgba(255, 255, 255, 0.06));
             let inner = D2D_RECT_F { left: card.left + 20.0 * s, top: card.top + 16.0 * s, right: card.right - 20.0 * s, bottom: card.bottom - 16.0 * s };
             let bottom_row = D2D_RECT_F { left: l, top: h - 76.0 * s, right: r, bottom: h - 32.0 * s };
@@ -534,14 +650,16 @@ impl App {
                         self.text(&rt, &brush, sub, D2D_RECT_F { top: y + 26.0 * s, right: row.right - 70.0 * s, ..row }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                         // Interruptor
                         let sw = D2D_RECT_F { left: row.right - 48.0 * s, top: y + 14.0 * s, right: row.right, bottom: y + 40.0 * s };
-                        self.rr(&rt, &brush, sw, 13.0, if *on { rgba(52, 199, 89, 1.0) } else { rgba(255, 255, 255, 0.18) });
-                        let kx = if *on { sw.right - 13.0 * s } else { sw.left + 13.0 * s };
-                        brush.SetColor(&white);
-                        rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: kx, Y: (sw.top + sw.bottom) / 2.0 }, radiusX: 10.5 * s, radiusY: 10.5 * s }, &brush);
+                        let _ = on;
+                        self.switch(&rt, &brush, sw, self.anim[i.min(2)]);
                         y += 60.0 * s;
                     }
                     if self.running {
                         self.text(&rt, &brush, "liquid-shell está abierto: se cerrará un momento y volverá a abrirse solo.", D2D_RECT_F { top: inner.bottom - 62.0 * s, bottom: inner.bottom - 42.0 * s, ..inner }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 179, 71, 1.0));
+                    }
+                    if let Some(old) = &self.installed {
+                        let txt = if old == VERSION { format!("Ya tienes la v{VERSION}: se reinstalará") } else { format!("Instalada v{old}  →  nueva v{VERSION}") };
+                        self.text(&rt, &brush, &txt, D2D_RECT_F { top: inner.bottom - 84.0 * s, bottom: inner.bottom - 64.0 * s, ..inner }, 12.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(122, 162, 247, 1.0));
                     }
                     let login = if creds_exist() { "Claude: sesión de Claude Code encontrada" } else { "Claude: al terminar podrás iniciar sesión para ver tus límites" };
                     self.text(&rt, &brush, login, D2D_RECT_F { top: inner.bottom - 40.0 * s, bottom: inner.bottom - 20.0 * s, ..inner }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
@@ -572,8 +690,8 @@ impl App {
                     // Barra de progreso
                     let bar = D2D_RECT_F { left: inner.left, top: inner.top + 46.0 * s, right: inner.right, bottom: inner.top + 54.0 * s };
                     self.rr(&rt, &brush, bar, 4.0, rgba(255, 255, 255, 0.12));
-                    let frac = (self.step as f32 + 0.5) / steps.len() as f32;
-                    self.rr(&rt, &brush, D2D_RECT_F { right: bar.left + (bar.right - bar.left) * frac.min(1.0), ..bar }, 4.0, accent);
+                    let _ = steps.len();
+                    self.rr(&rt, &brush, D2D_RECT_F { right: bar.left + (bar.right - bar.left) * self.progress.clamp(0.02, 1.0), ..bar }, 4.0, accent);
                     let mut y = inner.top + 70.0 * s;
                     for (i, t) in steps.iter().enumerate() {
                         let (mark, c) = if i < self.step { ("✓", rgba(95, 214, 138, 1.0)) } else if i == self.step { ("•", accent) } else { ("·", rgba(255, 255, 255, 0.35)) };
@@ -659,11 +777,18 @@ impl App {
 
     fn click(&mut self, x: f32, y: f32) {
         let Some(h) = self.hits.iter().rev().find(|(r, _)| contains(r, x, y)).map(|(_, h)| *h) else { return };
+        self.act(h);
+    }
+
+    fn act(&mut self, h: Hit) {
         match h {
             Hit::Toggle(0) => self.opts.autostart = !self.opts.autostart,
             Hit::Toggle(1) => self.opts.cursors = !self.opts.cursors,
             Hit::Toggle(_) => self.opts.seelen = self.opts.seelen.map(|v| !v),
             Hit::Install | Hit::Uninstall | Hit::Retry => self.start_work(),
+            Hit::Minimize => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
             Hit::Cancel | Hit::Close => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
@@ -696,6 +821,47 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let x = (lp.0 & 0xFFFF) as i16 as f32;
         let y = ((lp.0 >> 16) & 0xFFFF) as i16 as f32;
         match msg {
+            // Sin la barra de título de Windows: el contenido ocupa toda la ventana (conserva
+            // la sombra y las esquinas redondeadas de Windows 11).
+            WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+            WM_NCHITTEST => {
+                let mut wr = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut wr);
+                let px = (lp.0 & 0xFFFF) as i16 as i32 - wr.left;
+                let py = ((lp.0 >> 16) & 0xFFFF) as i16 as i32 - wr.top;
+                let s = with_app(|a| a.scale).unwrap_or(1.0);
+                let buttons = (wr.right - wr.left) - (92.0 * s) as i32;
+                if py >= 0 && py < (CAPTION * s) as i32 && px < buttons {
+                    LRESULT(HTCAPTION as isize)
+                } else {
+                    LRESULT(HTCLIENT as isize)
+                }
+            }
+            WM_TIMER if wp.0 == TIMER_ANIM => {
+                let moving = with_app(|a| a.animate()).unwrap_or(false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                if !moving {
+                    let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let key = wp.0 as u16;
+                let action = with_app(|a| match (&a.screen, key) {
+                    (Screen::Working, _) => None,
+                    (Screen::Welcome, k) if k == VK_RETURN.0 => Some(Hit::Install),
+                    (Screen::ConfirmUninstall, k) if k == VK_RETURN.0 => Some(Hit::Uninstall),
+                    (_, k) if k == VK_RETURN.0 || k == VK_ESCAPE.0 => Some(Hit::Close),
+                    _ => None,
+                })
+                .flatten();
+                if let Some(h) = action {
+                    with_app(|a| a.act(h));
+                    let _ = SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 BeginPaint(hwnd, &mut ps);
@@ -728,11 +894,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => LRESULT(1),
             WM_LBUTTONUP => {
                 with_app(|a| a.click(x, y));
+                let _ = SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
             WM_STEP => {
                 with_app(|a| a.step = wp.0);
+                let _ = SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
@@ -745,6 +913,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         Screen::Failed(e)
                     };
                 });
+                let _ = SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
@@ -779,7 +948,7 @@ fn main() -> windows::core::Result<()> {
             hInstance: hinst.into(),
             lpszClassName: w!("LiquidShellSetup"),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            hIcon: LoadIconW(Some(hinst.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?,
             ..Default::default()
         };
         RegisterClassExW(&wc);
@@ -806,24 +975,28 @@ fn main() -> windows::core::Result<()> {
         )?;
         let on: i32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
-        let caption: u32 = 0x0015_1010; // BGR del fondo
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as _, 4);
+        // Esquinas redondeadas y acrílico de Windows 11 detrás de toda la ventana.
+        let round: i32 = 2;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &round as *const _ as _, 4);
+        let acrylic: i32 = 3;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(38), &acrylic as *const _ as _, 4);
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
         // Tamaño según la escala de la pantalla, centrado.
         let dpi = GetDpiForWindow(hwnd).max(96);
         let scale = dpi as f32 / 96.0;
-        let (cw, ch) = ((640.0 * scale) as i32, (500.0 * scale) as i32);
+        let (cw, ch) = ((660.0 * scale) as i32, (560.0 * scale) as i32);
         let mut r = RECT { left: 0, top: 0, right: cw, bottom: ch };
         let _ = AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE::default(), dpi);
         let (ww, wh) = (r.right - r.left, r.bottom - r.top);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        let _ = SetWindowPos(hwnd, None, (sw - ww) / 2, (sh - wh) / 2, ww, wh, SWP_NOZORDER);
+        let _ = SetWindowPos(hwnd, None, (sw - ww) / 2, (sh - wh) / 2, ww, wh, SWP_NOZORDER | SWP_FRAMECHANGED);
 
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+        let props = |mode| D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: mode },
             dpiX: 96.0,
             dpiY: 96.0,
             ..Default::default()
@@ -833,7 +1006,18 @@ fn main() -> windows::core::Result<()> {
             pixelSize: D2D_SIZE_U { width: rc.right as u32, height: rc.bottom as u32 },
             presentOptions: D2D1_PRESENT_OPTIONS_NONE,
         };
-        let rt = d2d.CreateHwndRenderTarget(&props, &hprops).ok();
+        // Con transparencia si se puede (se ve el acrílico); si no, opaco.
+        let (rt, glass) = match d2d.CreateHwndRenderTarget(&props(D2D1_ALPHA_MODE_PREMULTIPLIED), &hprops) {
+            Ok(rt) => (Some(rt), true),
+            Err(_) => (d2d.CreateHwndRenderTarget(&props(D2D1_ALPHA_MODE_IGNORE), &hprops).ok(), false),
+        };
+        let installed = install_dir().join("liquid-shell.exe").exists().then(|| {
+            reg_get_str(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\liquid-shell", "DisplayVersion").unwrap_or_else(|| "anterior".into())
+        });
+        // Recordar las opciones de la instalación anterior.
+        let autostart = installed.is_none() || run("schtasks", &["/query", "/tn", "\\liquid-shell\\liquid-shell"]).0;
+        let cursors = installed.is_none()
+            || reg_get_str(HKEY_CURRENT_USER, r"Control Panel\Cursors", "Arrow").is_some_and(|a| a.to_lowercase().contains("flecha.cur"));
         let seelen = if uninstall_mode { None } else { seelen_active().then_some(true) };
         APP_STATE.with(|a| {
             *a.borrow_mut() = Some(App {
@@ -842,13 +1026,18 @@ fn main() -> windows::core::Result<()> {
                 dw,
                 rt,
                 screen: if uninstall_mode { Screen::ConfirmUninstall } else { Screen::Welcome },
-                opts: Options { autostart: true, cursors: true, seelen },
+                opts: Options { autostart, cursors, seelen },
                 step: 0,
                 uninstall_mode,
                 hits: Vec::new(),
                 hover: None,
                 scale,
                 running: process_alive("liquid-shell.exe"),
+                installed,
+                anim: [autostart as u8 as f32, cursors as u8 as f32, seelen.unwrap_or(false) as u8 as f32],
+                progress: 0.0,
+                fade: 1.0,
+                glass,
             })
         });
         let _ = ERR.with(|e| e.borrow().len());
