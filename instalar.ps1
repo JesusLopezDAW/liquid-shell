@@ -40,9 +40,19 @@ function RefrescarPath {
 }
 
 Clear-Host
-Write-Host '======================================================' -ForegroundColor DarkCyan
-Write-Host '   liquid-shell · dock de cristal y Dynamic Island           ' -ForegroundColor White
-Write-Host '======================================================' -ForegroundColor DarkCyan
+$banner = @(
+    '     _  _____ ____  _   _ ____    _     ___  ____  _____ _____   ____  _______     __'
+    '    | || ____/ ___|| | | / ___|  | |   / _ \|  _ \| ____|__  /  |  _ \| ____\ \   / /'
+    ' _  | ||  _| \___ \| | | \___ \  | |  | | | | |_) |  _|   / /   | | | |  _|  \ \ / / '
+    '| |_| || |___ ___) | |_| |___) | | |__| |_| |  __/| |___ / /_   | |_| | |___  \ V /  '
+    ' \___/ |_____|____/ \___/|____/  |_____\___/|_|   |_____/____|  |____/|_____|  \_/   '
+)
+Write-Host ''
+$banner | ForEach-Object { Write-Host $_ -ForegroundColor Cyan }
+Write-Host ''
+Write-Host '   liquid-shell  ·  dock de cristal, Dynamic Island y centro de control' -ForegroundColor White
+Write-Host '   by JESUS LOPEZ DEV  ·  github.com/JesusLopezDAW/liquid-shell' -ForegroundColor DarkGray
+Write-Host ''
 Write-Host 'Se instalará en:' $destino
 
 # --- 1. Windows ------------------------------------------------------------------------------

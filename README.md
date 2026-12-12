@@ -1,5 +1,7 @@
 # liquid-shell
 
+**by JESUS LOPEZ DEV**
+
 Shell nativo y ligero para Windows 11 con estilo *Liquid Glass*: un dock flotante de cristal, una Dynamic Island y un centro de control que sustituyen a la barra de tareas, con todas sus funciones pero más cómodas y productivas, y pensado para trabajar con Claude.
 
 Escrito en Rust sobre Win32, Direct2D/DirectWrite y `Windows.UI.Composition` (desenfoque real con `HostBackdropBrush`). Sin Electron ni WebView: unos 65 MB de RAM y sin temporizadores rápidos cuando no hay animaciones.
@@ -71,6 +73,6 @@ Estructura:
 
 Configuración en `%APPDATA%\liquid-shell\`: `fijadas.txt` (apps fijadas; la primera vez se copian de la barra de Windows) y `orden.txt` (orden de los iconos).
 
-## Licencia
+## Autor y licencia
 
-MIT.
+Creado por **JESUS LOPEZ DEV** ([JesusLopezDAW](https://github.com/JesusLopezDAW)). Licencia MIT.

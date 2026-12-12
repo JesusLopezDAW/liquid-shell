@@ -14,6 +14,9 @@ if (-not $admin) {
 }
 $destino = Join-Path $env:LOCALAPPDATA 'Programs\liquid-shell'
 
+Write-Host ''
+Write-Host '  liquid-shell  ·  by JESUS LOPEZ DEV' -ForegroundColor Cyan
+Write-Host ''
 Write-Host 'Cerrando liquid-shell...'
 $exe = Join-Path $destino 'liquid-shell.exe'
 if (Test-Path $exe) { & $exe --quit }
