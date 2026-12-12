@@ -121,6 +121,8 @@ pub struct Ajustes {
     pub isla: bool,
     pub sistema: bool,
     pub claude: bool,
+    /// Claude (la app y su uso) en un apartado propio del dock: "Productividad".
+    pub productividad: bool,
     pub isla_max: IslaMax,
     /// Isla separada del borde de arriba (flotante) o pegada a él como un notch (integrada).
     pub isla_flotante: bool,
@@ -133,7 +135,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { isla: true, sistema: true, claude: true, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2 }
+        Self { isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2 }
     }
 }
 
@@ -152,6 +154,7 @@ pub fn load_ajustes() -> Ajustes {
             "isla" => a.isla = on,
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
+            "productividad" => a.productividad = on,
             "animaciones" => a.animaciones = on,
             "lupa" => a.lupa = on,
             "isla_forma" => a.isla_flotante = v == "flotante",
@@ -179,11 +182,12 @@ pub fn load_ajustes() -> Ajustes {
 pub fn save_ajustes(a: &Ajustes) {
     let b = |x: bool| if x { "si" } else { "no" };
     let text = format!(
-        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\n",
+        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\n",
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),
         b(a.claude),
+        b(a.productividad),
         match a.isla_max {
             IslaMax::Esconder => "esconder",
             IslaMax::Rayita => "rayita",

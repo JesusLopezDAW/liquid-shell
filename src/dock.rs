@@ -267,6 +267,8 @@ pub struct Dock {
     segs: HashMap<ajustes::Seg, gfx::Muelle>,
     /// Última situación de la ventana de delante para la isla: (pantalla completa, maximizada).
     island_ctx: (bool, bool),
+    /// Apartado de Productividad: (primer elemento, uno más allá del último).
+    prod: Option<(usize, usize)>,
 }
 
 impl Dock {
@@ -369,6 +371,7 @@ impl Dock {
             sw: HashMap::new(),
             segs: HashMap::new(),
             island_ctx: (false, false),
+            prod: None,
         };
         dock.refresh_windows();
         unsafe {
@@ -556,10 +559,28 @@ impl Dock {
         // Orden elegido arrastrando; lo que no tiene sitio guardado va al final.
         let order = &self.order;
         items.sort_by_key(|it| order.iter().position(|k| *k == item_key(it)).unwrap_or(usize::MAX));
+        // Apartado de Productividad (Configuración): la app de Claude y su uso, juntos y aparte.
+        let prod = self.cfg.claude && self.cfg.productividad;
+        let mut prod_start = None;
+        if prod {
+            let is_claude = |it: &Item| {
+                let exe_claude = match &it.key {
+                    Some(AppKey::Exe(e)) => std::path::Path::new(e).file_stem().is_some_and(|f| f.eq_ignore_ascii_case("claude")),
+                    Some(AppKey::Aumid(a)) => a.to_lowercase().starts_with("claude"),
+                    None => false,
+                };
+                exe_claude || it.name.eq_ignore_ascii_case("claude")
+            };
+            let (claude_apps, rest): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|it| is_claude(it));
+            items = rest;
+            prod_start = Some(items.len());
+            items.extend(claude_apps);
+        }
         // La música vive en la Dynamic Island.
         if self.cfg.claude {
             items.push(Item::widget(Kind::Claude));
         }
+        self.prod = prod_start.map(|s| (s, items.len()));
         if self.cfg.sistema {
             items.push(Item::widget(Kind::System));
         }
@@ -574,8 +595,12 @@ impl Dock {
         self.layout();
     }
 
+    /// Apps del grupo principal (las de Productividad van aparte).
     fn app_count(&self) -> usize {
-        self.items.iter().filter(|i| i.kind == Kind::App).count()
+        match self.prod {
+            Some((s, _)) => s,
+            None => self.items.iter().filter(|i| i.kind == Kind::App).count(),
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -590,7 +615,12 @@ impl Dock {
 
     /// Centro X del elemento `i` en reposo, relativo a la cápsula en reposo.
     fn base_center(&self, i: usize) -> f32 {
-        let sep = if i >= self.app_count() && self.app_count() > 0 { SEP } else { 0.0 };
+        let mut sep = if i >= self.app_count() && self.app_count() > 0 { SEP } else { 0.0 };
+        if let Some((_, e)) = self.prod {
+            if i >= e && e < self.items.len() {
+                sep += SEP;
+            }
+        }
         PAD_X + ICON / 2.0 + i as f32 * (ICON + GAP) + sep
     }
 
@@ -1215,8 +1245,20 @@ impl Dock {
             let icon_bottom = (HEAD + PAD_Y + ICON) * s;
             let apps_n = self.app_count();
 
+            // Apartado de Productividad: una cápsula de cristal dentro del dock que lo agrupa.
+            if let Some((ps, pe)) = self.prod.filter(|(a, b)| b > a) {
+                let l = fr.centers[ps] - ICON * fr.scales[ps] / 2.0 - 7.0;
+                let r = fr.centers[pe - 1] + ICON * fr.scales[pe - 1] / 2.0 + 7.0;
+                let well = D2D_RECT_F { left: l * s, top: (HEAD + 4.0) * s, right: r * s, bottom: (HEAD + CAP_H - 4.0) * s };
+                let rad = 14.0 * s;
+                brush.SetColor(&ink(0.07));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: well, radiusX: rad, radiusY: rad }, &brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, if gfx::is_light() { 0.55 } else { 0.16 }));
+                let edge = D2D_RECT_F { left: well.left + 0.5, top: well.top + 0.5, right: well.right - 0.5, bottom: well.bottom - 0.5 };
+                rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: rad, radiusY: rad }, &brush, 1.0, None);
+            }
             // Separador apps | widgets, centrado en el hueco entre ambos grupos.
-            if apps_n > 0 && apps_n < self.items.len() {
+            if self.prod.is_none() && apps_n > 0 && apps_n < self.items.len() {
                 let right_of_apps = fr.centers[apps_n - 1] + ICON * fr.scales[apps_n - 1] / 2.0;
                 let left_of_widgets = fr.centers[apps_n] - ICON * fr.scales[apps_n] / 2.0;
                 let x = ((right_of_apps + left_of_widgets) / 2.0 * s).round() + 0.5;

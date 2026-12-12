@@ -24,6 +24,7 @@ pub enum Opt {
     Isla,
     Sistema,
     Claude,
+    Productividad,
     Animaciones,
     Lupa,
 }
@@ -46,7 +47,7 @@ const ROW_H: f32 = 44.0;
 const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
 
-const H_ELEMENTOS: f32 = TITLE_H + 3.0 * ROW_H + 8.0;
+const H_ELEMENTOS: f32 = TITLE_H + 4.0 * ROW_H + 8.0;
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
@@ -191,7 +192,7 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        for o in [Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Animaciones, Opt::Lupa] {
+        for o in [Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa] {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
             let (p, l) = self.sw.entry(o).or_insert((gfx::Muelle::apple(target, 0.4, 0.15, 0.002), gfx::Muelle::apple(0.0, 0.35, 0.15, 0.002)));
             if p.o != target {
@@ -227,6 +228,7 @@ impl Dock {
             Opt::Isla => self.cfg.isla,
             Opt::Sistema => self.cfg.sistema,
             Opt::Claude => self.cfg.claude,
+            Opt::Productividad => self.cfg.productividad,
             Opt::Animaciones => self.cfg.animaciones,
             Opt::Lupa => self.cfg.lupa,
         }
@@ -246,6 +248,7 @@ impl Dock {
                     Opt::Isla => self.cfg.isla = !self.cfg.isla,
                     Opt::Sistema => self.cfg.sistema = !self.cfg.sistema,
                     Opt::Claude => self.cfg.claude = !self.cfg.claude,
+                    Opt::Productividad => self.cfg.productividad = !self.cfg.productividad,
                     Opt::Animaciones => self.cfg.animaciones = !self.cfg.animaciones,
                     Opt::Lupa => self.cfg.lupa = !self.cfg.lupa,
                 }
@@ -325,10 +328,11 @@ impl Dock {
                 (Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba"),
                 (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock"),
                 (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones"),
+                (Opt::Productividad, '\u{E821}', 0xFF9F0A, "Apartado de Productividad", "Claude y su uso, aparte en el dock"),
             ];
             for (n, (o, g, c, name, sub)) in rows.into_iter().enumerate() {
                 let top = rc.top + (TITLE_H + n as f32 * ROW_H) * s;
-                self.switch_row(&rt, &brush, rc.left, rc.right, top, o, g, c, name, sub, true);
+                self.switch_row(&rt, &brush, rc.left, rc.right, top, o, g, c, name, sub, o != Opt::Productividad || self.cfg.claude);
             }
             cy += (H_ELEMENTOS) * s + gap;
 
