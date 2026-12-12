@@ -32,7 +32,7 @@ use windows_numerics::Vector2;
 
 use super::{Dock, Kind, PanelKind, fill_image};
 use crate::apps;
-use crate::gfx::{color, hex, level_color};
+use crate::gfx::{color, hex, level_dark as level_color};
 use crate::glasswin::{Comp, GlassWindow};
 use crate::media;
 
@@ -340,6 +340,8 @@ impl Dock {
             // Con una ventana maximizada: la misma píldora, algo más baja y estrecha.
             // Con una ventana maximizada se esconde hacia arriba para no tapar pestañas ni títulos;
             // se despliega al llevar el ratón al borde de arriba (ver `island_poll`).
+            // Con "Rayita" en Configuración queda una línea fina que se abre al pasar el ratón.
+            Mode::Mini if self.cfg.isla_max == crate::config::IslaMax::Rayita => (120.0, 6.0),
             Mode::Mini => (self.compact_w(), 0.0),
             Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
@@ -496,9 +498,10 @@ impl Dock {
 
     /// Lo que se ve sin ratón ni avisos, según la ventana de delante.
     pub fn island_context(&mut self, fullscreen: bool, maximized: bool) {
-        let rest = if fullscreen {
+        self.island_ctx = (fullscreen, maximized);
+        let rest = if fullscreen || !self.cfg.isla {
             Mode::Hidden
-        } else if maximized {
+        } else if maximized && self.cfg.isla_max != crate::config::IslaMax::Visible {
             Mode::Mini
         } else {
             Mode::Compact
@@ -511,12 +514,29 @@ impl Dock {
         }
     }
 
+    /// Tras cambiar la Configuración: isla activada o no y su forma con ventanas maximizadas.
+    pub fn island_settings_changed(&mut self) {
+        let (f, m) = self.island_ctx;
+        // Un valor que island_context nunca da: así siempre recalcula el reposo.
+        self.island.resting = Mode::Expanded;
+        self.island_context(f, m);
+        if !self.cfg.isla {
+            self.island.alert = None;
+            self.island.hovering = false;
+            self.island_set_mode(Mode::Hidden);
+        }
+        self.island_start_anim();
+    }
+
     fn island_rest(&mut self) {
         let r = self.island.resting;
         self.island_set_mode(r);
     }
 
     fn island_alert(&mut self, kind: AlertKind, ms: u32) {
+        if !self.cfg.isla {
+            return;
+        }
         if matches!(self.island.mode, Mode::Expanded | Mode::Clipboard | Mode::Hidden) {
             return; // no interrumpir lo que el usuario está mirando
         }
@@ -552,7 +572,7 @@ impl Dock {
                 self.island.last_track = track;
             }
         }
-        if let Some(p) = self.claude.as_ref().and_then(|u| u.session.as_ref()).map(|l| l.pct) {
+        if let Some(p) = self.claude.as_ref().filter(|_| self.cfg.claude).and_then(|u| u.session.as_ref()).map(|l| l.pct) {
             let level = [100, 90, 80].into_iter().find(|&t| p >= t).unwrap_or(0);
             if level > self.island.claude_alerted && self.island.claude_alerted != u32::MAX {
                 self.island.claude_alerted = level;
@@ -710,6 +730,13 @@ impl Dock {
         let (tw, th) = self.island_target();
         let mut isl_w = self.island.w;
         let mut isl_h = self.island.h;
+        if !self.cfg.animaciones {
+            // Sin animaciones: tamaño final y contenido nuevo al instante.
+            isl_w = Spring { x: tw, v: 0.0 };
+            isl_h = Spring { x: th, v: 0.0 };
+            self.island.ctrans = 1.0;
+            trans_moving = false;
+        }
         let moving = isl_w.step(tw, dt) | isl_h.step(th, dt) | trans_moving;
         self.island.w = isl_w;
         self.island.h = isl_h;
@@ -719,6 +746,7 @@ impl Dock {
         let eq = spinning || playing
             && ((matches!(self.island.mode, Mode::Compact | Mode::Mini) )
                 || (self.island.mode == Mode::Alert && matches!(self.island.alert, Some(AlertKind::Song))));
+        let eq = eq && self.cfg.animaciones;
         if eq {
             self.island.eq_phase += dt;
         }
@@ -818,7 +846,8 @@ impl Dock {
                     Mode::Alert => self.island_alert_view(&dc, &rt, &brush, area, alpha),
                     Mode::Expanded => self.island_expanded(&dc, &rt, &brush, area, alpha),
                     Mode::Clipboard => self.island_clip_view(&rt, &brush, area, alpha),
-                    Mode::Mini => self.island_compact_anim(&dc, &rt, &brush, area, alpha),
+                    Mode::Mini if ph > 20.0 * s => self.island_compact_anim(&dc, &rt, &brush, area, alpha),
+                    Mode::Mini => {}
                     Mode::Hidden => {}
                 }
             }
@@ -1127,6 +1156,7 @@ impl Dock {
         }
 
         // --- Claude ---
+        if self.cfg.claude {
         let claude_r = D2D_RECT_F { left: mid - 6.0 * s, top: t - 6.0 * s, right: r + 6.0 * s, bottom: t + art + 4.0 * s };
         self.island.hits.push((claude_r, IHit::Claude));
         self.i_hover(rt, brush, IHit::Claude, claude_r, 12.0 * s, 0.0);
@@ -1151,6 +1181,8 @@ impl Dock {
                 let w = (track.right - track.left) * (pct.min(100) as f32 / 100.0);
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { right: track.left + w.max(4.0 * s), ..track }, radiusX: 2.0 * s, radiusY: 2.0 * s }, brush);
             }
+        }
+
         }
 
         // --- Fila inferior: portapapeles, captura ---

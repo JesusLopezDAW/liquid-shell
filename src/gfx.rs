@@ -22,6 +22,31 @@ pub fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Tema: claro u oscuro. Los colores neutros (texto, tarjetas, rellenos al pasar el ratón) salen
+// de `ink`/`paper`, así cambian de golpe; los de acento (verde, azul, naranja) se quedan.
+// ---------------------------------------------------------------------------------------------
+
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_light(on: bool) {
+    LIGHT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_light() -> bool {
+    LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Color de "tinta": casi blanco sobre el cristal oscuro, casi negro sobre el claro.
+pub fn ink(a: f32) -> D2D1_COLOR_F {
+    if is_light() { color(0.07, 0.07, 0.09, a) } else { color(0.97, 0.97, 0.98, a) }
+}
+
+/// Lo contrario de `ink`: texto oscuro sobre un botón blanco (o claro sobre uno negro).
+pub fn paper(a: f32) -> D2D1_COLOR_F {
+    if is_light() { color(1.0, 1.0, 1.0, a) } else { color(0.07, 0.07, 0.09, a) }
+}
+
 pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
     color(
         ((rgb >> 16) & 0xFF) as f32 / 255.0,
@@ -31,8 +56,23 @@ pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
     )
 }
 
-/// Verde < 50 %, amarillo anaranjado < 80 %, rojo a partir de ahí.
+/// Verde < 50 %, amarillo anaranjado < 80 %, rojo a partir de ahí. En modo claro, tonos más
+/// oscuros para que se lean sobre el cristal blanco.
 pub fn level_color(pct: f32) -> D2D1_COLOR_F {
+    if !is_light() {
+        return level_dark(pct);
+    }
+    if pct >= 80.0 {
+        hex(0xD93A3A, 1.0)
+    } else if pct >= 50.0 {
+        hex(0xC86E00, 1.0)
+    } else {
+        hex(0x1E9E4A, 1.0)
+    }
+}
+
+/// Colores de nivel sobre fondo oscuro (la isla es siempre negra).
+pub fn level_dark(pct: f32) -> D2D1_COLOR_F {
     if pct >= 80.0 {
         hex(0xFF6B6B, 1.0)
     } else if pct >= 50.0 {

@@ -5,6 +5,8 @@
 //! se pisarían el token de renovación y la sesión acabaría invalidada. Cuando Seelen se retire,
 //! esa lógica pasará aquí y el script desaparecerá.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,20 +177,42 @@ fn pairs(v: &Value, key: &str) -> Vec<(String, u32)> {
         .unwrap_or_default()
 }
 
+/// Claude activado en Configuración. Apagado, el hilo no lee archivos ni pregunta a Anthropic.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Para despertar el hilo al volver a activarlo (sin esperar al minuto).
+static WAKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
+
+pub fn set_enabled(on: bool) {
+    let was = ENABLED.swap(on, Ordering::Relaxed);
+    if on && !was {
+        if let Some(tx) = WAKE.lock().ok().and_then(|g| g.clone()) {
+            let _ = tx.send(());
+        }
+    }
+}
+
 /// Hilo que actualiza los datos cada minuto y avisa a la ventana del dock. Los límites del plan se
 /// piden a Anthropic como mucho cada 5 min (ver `usage.rs`).
 pub fn spawn(hwnd: HWND, shared: Shared) {
     let raw = hwnd.0 as isize;
+    let (tx, rx) = channel::<()>();
+    if let Ok(mut g) = WAKE.lock() {
+        *g = Some(tx);
+    }
     std::thread::spawn(move || {
         let mut collector = crate::usage::Collector::new();
         loop {
+            if !ENABLED.load(Ordering::Relaxed) {
+                let _ = rx.recv_timeout(Duration::from_secs(3600));
+                continue;
+            }
             let v = collector.collect();
             let u = parse(&v).unwrap_or_else(|e| Usage { error: Some(e), ..Default::default() });
             *shared.lock().unwrap() = Some(u);
             unsafe {
                 let _ = PostMessageW(Some(HWND(raw as _)), WM_CLAUDE, WPARAM(0), LPARAM(0));
             }
-            std::thread::sleep(Duration::from_secs(60));
+            let _ = rx.recv_timeout(Duration::from_secs(60));
         }
     });
 }
