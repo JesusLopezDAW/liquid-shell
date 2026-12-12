@@ -74,6 +74,7 @@ const HEAD: f32 = (MAG_MAX - 1.0) * ICON + 6.0; // sitio libre encima de la cáp
 const EXTRA_W: f32 = 72.0; // sitio libre a los lados (se reparte entre los dos)
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // Media: la música vive ahora en la isla
 pub enum Kind {
     App,
     Claude,
@@ -94,6 +95,7 @@ enum PanelKind {
 
 /// Zonas pulsables dentro del panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 enum Hit {
     MediaPrev,
     MediaPlay,
@@ -954,9 +956,6 @@ impl Dock {
         }
     }
 
-    pub fn item_at(&self, x: i32) -> Option<&Item> {
-        self.hit_test(x).map(|i| &self.items[i])
-    }
 
     // -----------------------------------------------------------------------------------------
     // Mostrar / ocultar (cuando una ventana tapa el dock)

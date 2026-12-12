@@ -69,7 +69,12 @@ if ($fuentes) {
     if (Tiene 'cargo') {
         Write-Host '   ... compilando (la primera vez tarda unos minutos)'
         Push-Location $repo
-        try { cargo build --release --quiet 2>&1 | Where-Object { $_ -match '^error' } | ForEach-Object { Write-Host $_ -ForegroundColor Red }; if ($LASTEXITCODE -ne 0) { throw 'La compilación falló.' } } finally { Pop-Location }
+        # PowerShell 5.1 trata como error cualquier texto de cargo en stderr (también los avisos):
+        # se relaja solo aquí y se decide por el código de salida.
+        $antes = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { cargo build --release --quiet } finally { $ErrorActionPreference = $antes; Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw 'La compilación falló (mira los mensajes de arriba).' }
         $exe = Join-Path $repo 'target\release\liquid-shell.exe'
     }
 }

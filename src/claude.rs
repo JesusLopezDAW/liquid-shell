@@ -27,6 +27,7 @@ pub struct Limit {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // algunos campos se guardan para futuras vistas
 pub struct Usage {
     pub session: Option<Limit>,
     pub week: Option<Limit>,
