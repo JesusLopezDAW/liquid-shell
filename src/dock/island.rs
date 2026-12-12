@@ -77,6 +77,15 @@ enum IHit {
     ClipClear,
 }
 
+/// Qué enseña la isla compacta (para animar el paso de uno a otro).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CKey {
+    Idle,
+    Music,
+    Claude,
+    ClaudeMusic,
+}
+
 #[derive(Clone)]
 enum AlertKind {
     Song,
@@ -141,6 +150,12 @@ pub struct Island {
     win_size: (i32, i32),
     /// Desde cuándo trabaja cada sesión de Claude Code (por id).
     working_since: std::collections::HashMap<String, Instant>,
+    /// Contenido compacto actual y anterior, y avance del cambio entre ambos (1 = terminado).
+    ckey: CKey,
+    prev_ckey: CKey,
+    ctrans: f32,
+    /// Última sesión de Claude que trabajaba (para dibujarla mientras desaparece).
+    last_claude: Option<crate::activity::Session>,
 }
 
 fn forward(owner: HWND, msg: u32, lp: LPARAM) {
@@ -231,6 +246,10 @@ impl Island {
                 eq_phase: 0.0,
                 win_size: (0, 0),
                 working_since: std::collections::HashMap::new(),
+                ckey: CKey::Idle,
+                prev_ckey: CKey::Idle,
+                ctrans: 1.0,
+                last_claude: None,
             })
         }
     }
@@ -332,6 +351,29 @@ impl Dock {
                 let n = isl.clips.len().max(1) as f32;
                 (EXP_W, 52.0 + n * 32.0 + 10.0)
             }
+        }
+    }
+
+    fn compact_key(&self) -> CKey {
+        let playing = self.media.as_ref().is_some_and(|m| m.playing);
+        match (self.claude_working().is_some(), playing) {
+            (true, true) => CKey::ClaudeMusic,
+            (true, false) => CKey::Claude,
+            (false, true) => CKey::Music,
+            (false, false) => CKey::Idle,
+        }
+    }
+
+    /// Detecta si cambió el contenido compacto y arranca la transición.
+    fn island_sync_key(&mut self) {
+        if let Some(w) = self.claude_working().cloned() {
+            self.island.last_claude = Some(w);
+        }
+        let key = self.compact_key();
+        if key != self.island.ckey {
+            self.island.prev_ckey = self.island.ckey;
+            self.island.ckey = key;
+            self.island.ctrans = 0.0;
         }
     }
 
@@ -656,10 +698,16 @@ impl Dock {
         let now = Instant::now();
         let dt = (now - self.island.last).as_secs_f32().min(0.05);
         self.island.last = now;
+        self.island_sync_key();
+        let mut trans_moving = false;
+        if self.island.ctrans < 1.0 {
+            self.island.ctrans = (self.island.ctrans + dt / 0.42).min(1.0);
+            trans_moving = true;
+        }
         let (tw, th) = self.island_target();
         let mut isl_w = self.island.w;
         let mut isl_h = self.island.h;
-        let moving = isl_w.step(tw, dt) | isl_h.step(th, dt);
+        let moving = isl_w.step(tw, dt) | isl_h.step(th, dt) | trans_moving;
         self.island.w = isl_w;
         self.island.h = isl_h;
         let playing = self.media.as_ref().is_some_and(|m| m.playing);
@@ -755,17 +803,19 @@ impl Dock {
             }
             // El contenido aparece cuando la píldora casi ha llegado a su tamaño.
             let (tw, th) = self.island_target();
-            let gap = ((tw - self.island.w.x).abs() + (th - self.island.h.x).abs()) / 70.0;
+            // En compacta el ancho cambia con el contenido: de eso se encarga el fundido cruzado.
+            let wgap = if matches!(self.island.mode, Mode::Compact | Mode::Mini) { 0.0 } else { (tw - self.island.w.x).abs() };
+            let gap = (wgap + (th - self.island.h.x).abs()) / 70.0;
             let alpha = (1.0 - gap).clamp(0.0, 1.0);
             let alpha = alpha * alpha * (3.0 - 2.0 * alpha); // curva suave
             if alpha > 0.02 {
                 let area = D2D_RECT_F { left, top, right: left + pw, bottom: top + ph };
                 match self.island.mode {
-                    Mode::Compact => self.island_compact(&dc, &rt, &brush, area, alpha),
+                    Mode::Compact => self.island_compact_anim(&dc, &rt, &brush, area, alpha),
                     Mode::Alert => self.island_alert_view(&dc, &rt, &brush, area, alpha),
                     Mode::Expanded => self.island_expanded(&dc, &rt, &brush, area, alpha),
                     Mode::Clipboard => self.island_clip_view(&rt, &brush, area, alpha),
-                    Mode::Mini => self.island_compact(&dc, &rt, &brush, area, alpha),
+                    Mode::Mini => self.island_compact_anim(&dc, &rt, &brush, area, alpha),
                     Mode::Hidden => {}
                 }
             }
@@ -838,7 +888,39 @@ impl Dock {
         }
     }
 
-    fn island_compact(&mut self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, a: D2D_RECT_F, alpha: f32) {
+    /// Contenido compacto con fundido cruzado: lo anterior sube y se apaga, lo nuevo entra desde abajo.
+    fn island_compact_anim(&mut self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, a: D2D_RECT_F, alpha: f32) {
+        let s = self.scale_dpi;
+        let t = self.island.ctrans;
+        if t >= 1.0 {
+            let k = self.island.ckey;
+            return self.island_compact(dc, rt, brush, a, alpha, k);
+        }
+        let e = t * t * (3.0 - 2.0 * t);
+        unsafe {
+            rt.PushAxisAlignedClip(&a, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let mut base = windows_numerics::Matrix3x2::default();
+            rt.GetTransform(&mut base);
+            let shift = 9.0 * s;
+            let mut m = base;
+            m.M32 += -shift * e;
+            rt.SetTransform(&m);
+            let pk = self.island.prev_ckey;
+            self.island_compact(dc, rt, brush, a, alpha * (1.0 - e), pk);
+            let mut m = base;
+            m.M32 += shift * (1.0 - e);
+            rt.SetTransform(&m);
+            let k = self.island.ckey;
+            self.island_compact(dc, rt, brush, a, alpha * e, k);
+            rt.SetTransform(&base);
+            rt.PopAxisAlignedClip();
+        }
+    }
+
+    fn island_compact(&mut self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, a: D2D_RECT_F, alpha: f32, key: CKey) {
+        if alpha < 0.01 {
+            return;
+        }
         let s = self.scale_dpi;
         let cy = (a.top + a.bottom) / 2.0;
         let fg = color(1.0, 1.0, 1.0, 0.95 * alpha);
@@ -848,9 +930,10 @@ impl Dock {
             self.privacy_dots(rt, brush, a.right - 10.0 * s, cy, alpha);
             a.right -= 20.0 * s;
         }
-        if let Some(w) = self.claude_working().cloned() {
+        let claude = if matches!(key, CKey::Claude | CKey::ClaudeMusic) { self.island.last_claude.clone() } else { None };
+        if let Some(w) = claude {
             // Si además suena música: carátula y ecualizador a la derecha.
-            if self.media.as_ref().is_some_and(|m| m.playing) {
+            if key == CKey::ClaudeMusic {
                 self.eq_bars(rt, brush, a.right - 18.0 * s, cy, alpha);
                 let art = 18.0 * s;
                 let r = D2D_RECT_F { left: a.right - 40.0 * s - art, top: cy - art / 2.0, right: a.right - 40.0 * s, bottom: cy + art / 2.0 };
@@ -874,7 +957,7 @@ impl Dock {
             self.i_text(rt, brush, &fmt_left(secs), D2D_RECT_F { left: a.right - 60.0 * s, right: a.right - 14.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, hex(0xE8825A, alpha));
             return;
         }
-        if let Some(m) = self.media.clone().filter(|m| m.playing) {
+        if let Some(m) = self.media.clone().filter(|_| key == CKey::Music) {
             let art = 20.0 * s;
             let r = D2D_RECT_F { left: a.left + 8.0 * s, top: cy - art / 2.0, right: a.left + 8.0 * s + art, bottom: cy + art / 2.0 };
             match self.media_bitmap(rt) {
