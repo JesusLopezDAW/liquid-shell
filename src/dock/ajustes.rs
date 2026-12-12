@@ -341,7 +341,7 @@ impl Dock {
             self.icon_badge(&rt, &brush, ic, '\u{E895}', 0x34C759);
             let tx = rc.left + 52.0 * s;
             self.label(&rt, &brush, "CPU y RAM cada", D2D_RECT_F { left: tx, top: ic.Y - 17.0 * s, right: rc.right - 140.0 * s, bottom: ic.Y + 1.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            self.small(&rt, &brush, "Menos veces, menos gasto", D2D_RECT_F { left: tx, top: ic.Y, right: rc.right - 140.0 * s, bottom: ic.Y + 16.0 * s }, muted);
+            self.small(&rt, &brush, "Menos gasto", D2D_RECT_F { left: tx, top: ic.Y, right: rc.right - 140.0 * s, bottom: ic.Y + 16.0 * s }, muted);
             let sel = match self.cfg.refresco {
                 5 => 1,
                 10 => 2,
@@ -515,7 +515,7 @@ impl Dock {
         let s = self.scale_dpi;
         let acc = self.cuenta.clone();
         let chip = if !self.cfg.claude {
-            ("Claude desactivado", 0x8E8E93)
+            ("Claude desactivado", 0xAEAEB2)
         } else if acc.sesion {
             ("Sesión iniciada", if gfx::is_light() { 0x1E9E4A } else { 0x5FD68A })
         } else {
