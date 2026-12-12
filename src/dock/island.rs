@@ -336,7 +336,10 @@ impl Dock {
     }
 
     fn compact_w(&self) -> f32 {
-        let base = if self.claude_working().is_some() {
+        let playing = self.media.as_ref().is_some_and(|m| m.playing);
+        let base = if self.claude_working().is_some() && playing {
+            316.0
+        } else if self.claude_working().is_some() {
             250.0
         } else if self.media.as_ref().is_some_and(|m| m.playing) {
             250.0
@@ -846,6 +849,24 @@ impl Dock {
             a.right -= 20.0 * s;
         }
         if let Some(w) = self.claude_working().cloned() {
+            // Si además suena música: carátula y ecualizador a la derecha.
+            if self.media.as_ref().is_some_and(|m| m.playing) {
+                self.eq_bars(rt, brush, a.right - 18.0 * s, cy, alpha);
+                let art = 18.0 * s;
+                let r = D2D_RECT_F { left: a.right - 40.0 * s - art, top: cy - art / 2.0, right: a.right - 40.0 * s, bottom: cy + art / 2.0 };
+                match self.media_bitmap(rt) {
+                    Some(b) => fill_image(dc, &b, r, 5.0 * s, alpha),
+                    None => unsafe {
+                        brush.SetColor(&hex(0xE8825A, alpha));
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 5.0 * s, radiusY: 5.0 * s }, brush);
+                    },
+                }
+                unsafe {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * alpha));
+                    rt.FillRectangle(&D2D_RECT_F { left: r.left - 10.0 * s, top: cy - 8.0 * s, right: r.left - 9.0 * s, bottom: cy + 8.0 * s }, brush);
+                }
+                a.right = r.left - 14.0 * s;
+            }
             self.spinner(rt, brush, a.left + 18.0 * s, cy, 5.5 * s, alpha);
             let name = if w.project.is_empty() { "Claude".to_string() } else { format!("Claude · {}", w.project) };
             self.i_text(rt, brush, &name, D2D_RECT_F { left: a.left + 32.0 * s, right: a.right - 56.0 * s, ..a }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);

@@ -1,3 +1,4 @@
 /target
 *.log
 /dist
+/assets/cursores/respaldo.json
