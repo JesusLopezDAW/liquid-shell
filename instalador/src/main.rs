@@ -34,6 +34,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const WM_STEP: u32 = 0x8000 + 1;
 const WM_DONE: u32 = 0x8000 + 2;
 const NO_WINDOW: u32 = 0x0800_0000;
+/// Prefijo de los problemas conocidos (con solución): se muestran como aviso, no como fallo.
+const AVISO: &str = "AVISO|";
 
 // El programa y los cursores van dentro del instalador.
 static EXE: &[u8] = include_bytes!("../../target/release/liquid-shell.exe");
@@ -264,7 +266,16 @@ fn install(opts: Options, step: &dyn Fn(usize)) -> Result<(), String> {
     step(1);
     std::fs::create_dir_all(dir.join("cursores")).map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
     let exe = dir.join("liquid-shell.exe");
-    write_replacing(&exe, EXE).map_err(|e| format!("No se pudo copiar el programa: {e}"))?;
+    write_replacing(&exe, EXE).map_err(|e| {
+        // Caso conocido: liquid-shell sigue abierto y Windows bloquea su archivo.
+        if matches!(e.raw_os_error(), Some(5) | Some(32)) || e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!(
+                "{AVISO}liquid-shell sigue abierto|No se ha podido cerrar a tiempo para sustituirlo. Ciérralo (clic derecho en el reloj del dock › Salir de liquid-shell) y pulsa Reintentar."
+            )
+        } else {
+            format!("No se pudo copiar el programa: {e}")
+        }
+    })?;
     for (name, data) in CURSORES {
         let _ = std::fs::write(dir.join("cursores").join(name), data);
     }
@@ -404,6 +415,7 @@ enum Hit {
     Login,
     Uninstall,
     Report,
+    Retry,
 }
 
 struct App {
@@ -418,6 +430,8 @@ struct App {
     hits: Vec<(D2D_RECT_F, Hit)>,
     hover: Option<Hit>,
     scale: f32,
+    /// liquid-shell estaba en marcha al abrir el instalador.
+    running: bool,
 }
 
 thread_local! {
@@ -526,11 +540,15 @@ impl App {
                         rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: kx, Y: (sw.top + sw.bottom) / 2.0 }, radiusX: 10.5 * s, radiusY: 10.5 * s }, &brush);
                         y += 60.0 * s;
                     }
+                    if self.running {
+                        self.text(&rt, &brush, "liquid-shell está abierto: se cerrará un momento y volverá a abrirse solo.", D2D_RECT_F { top: inner.bottom - 62.0 * s, bottom: inner.bottom - 42.0 * s, ..inner }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 179, 71, 1.0));
+                    }
                     let login = if creds_exist() { "Claude: sesión de Claude Code encontrada" } else { "Claude: al terminar podrás iniciar sesión para ver tus límites" };
                     self.text(&rt, &brush, login, D2D_RECT_F { top: inner.bottom - 40.0 * s, bottom: inner.bottom - 20.0 * s, ..inner }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                     self.text(&rt, &brush, &format!("Se instalará en {}", install_dir().display()), D2D_RECT_F { top: inner.bottom - 20.0 * s, ..inner }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 255, 255, 0.40));
                     self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 130.0 * s, ..bottom_row }, "Cancelar", Hit::Cancel, false);
-                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Instalar", Hit::Install, true);
+                    let installed = install_dir().join("liquid-shell.exe").exists();
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, if installed { "Actualizar" } else { "Instalar" }, Hit::Install, true);
                 }
                 Screen::ConfirmUninstall => {
                     self.text(&rt, &brush, "¿Desinstalar liquid-shell?", D2D_RECT_F { bottom: inner.top + 40.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, white);
@@ -594,6 +612,18 @@ impl App {
                     self.text(&rt, &brush, "La barra de tareas de Windows vuelve a estar como antes. ¡Gracias por probarlo!", D2D_RECT_F { top: inner.top + 46.0 * s, bottom: inner.top + 70.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
                     self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Cerrar", Hit::Close, true);
                 }
+                Screen::Failed(e) if e.starts_with(AVISO) => {
+                    let rest = &e[AVISO.len()..];
+                    let (title, msg) = rest.split_once('|').unwrap_or((rest, ""));
+                    self.text(&rt, &brush, title, D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 179, 71, 1.0));
+                    if let Ok(f) = self.dw.CreateTextFormat(w!("Segoe UI Variable Display"), None, DWRITE_FONT_WEIGHT(500), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.5 * s, w!("es-es")) {
+                        brush.SetColor(&muted);
+                        let wtxt: Vec<u16> = msg.encode_utf16().collect();
+                        rt.DrawText(&wtxt, &f, &D2D_RECT_F { top: inner.top + 48.0 * s, ..inner }, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.left, right: bottom_row.left + 130.0 * s, ..bottom_row }, "Cerrar", Hit::Close, false);
+                    self.button(&rt, &brush, D2D_RECT_F { left: bottom_row.right - 200.0 * s, ..bottom_row }, "Reintentar", Hit::Retry, true);
+                }
                 Screen::Failed(e) => {
                     self.text(&rt, &brush, "No se pudo completar", D2D_RECT_F { bottom: inner.top + 36.0 * s, ..inner }, 20.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, rgba(255, 107, 107, 1.0));
                     self.text(&rt, &brush, &e, D2D_RECT_F { top: inner.top + 46.0 * s, bottom: inner.top + 90.0 * s, ..inner }, 13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
@@ -633,7 +663,7 @@ impl App {
             Hit::Toggle(0) => self.opts.autostart = !self.opts.autostart,
             Hit::Toggle(1) => self.opts.cursors = !self.opts.cursors,
             Hit::Toggle(_) => self.opts.seelen = self.opts.seelen.map(|v| !v),
-            Hit::Install | Hit::Uninstall => self.start_work(),
+            Hit::Install | Hit::Uninstall | Hit::Retry => self.start_work(),
             Hit::Cancel | Hit::Close => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
@@ -753,7 +783,13 @@ fn main() -> windows::core::Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
-        let title = if uninstall_mode { w!("Desinstalar liquid-shell") } else { w!("Instalar liquid-shell") };
+        let title = if uninstall_mode {
+            w!("Desinstalar liquid-shell")
+        } else if install_dir().join("liquid-shell.exe").exists() {
+            w!("Actualizar liquid-shell")
+        } else {
+            w!("Instalar liquid-shell")
+        };
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("LiquidShellSetup"),
@@ -812,6 +848,7 @@ fn main() -> windows::core::Result<()> {
                 hits: Vec::new(),
                 hover: None,
                 scale,
+                running: process_alive("liquid-shell.exe"),
             })
         });
         let _ = ERR.with(|e| e.borrow().len());
