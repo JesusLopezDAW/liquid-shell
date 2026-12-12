@@ -31,12 +31,7 @@
 
 ## Próximas tareas
 
-1. **Panel de Configuración** (icono de ajustes):
-   - activar/desactivar Dynamic Island, CPU/RAM, Claude y otros elementos del dock;
-   - comportamiento de la isla con una ventana maximizada: esconderse (lo actual), rayita o siempre visible;
-   - cuenta de Claude (estado del inicio de sesión, iniciar/cerrar sesión);
-   - modo (claro/oscuro, estilo);
-   - **opciones de consumo** (frecuencia de actualización, animaciones, modo ahorro) y **medidor real** de lo que consume liquid-shell (memoria privada, CPU, GPU).
+1. ~~Panel de Configuración~~ (hecho: `src/dock/ajustes.rs`; elementos, isla con ventanas maximizadas, cuenta de Claude, tema claro/oscuro/automático, consumo y medidor de memoria, CPU y GPU). Se abre con la rueda del centro de control, el menú de los widgets o `liquid-shell --ajustes`.
 2. **Actualizaciones automáticas**: comprobar GitHub Releases una vez al día, aviso en la isla, notas del parche en Configuración y botón "Actualizar" que descarga y ejecuta el nuevo instalador.
 3. ~~Publicar la primera release~~ (hecho: v0.1.0 publicada; las siguientes con GitHub CLI, ver CLAUDE.md).
 4. Lo que tiene Seelen y aún no: varios monitores, escritorios virtuales, lanzador de apps (buscador), vista previa de ventanas al pasar el ratón, atajos de teclado, temas, idiomas.

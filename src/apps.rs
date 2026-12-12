@@ -304,7 +304,7 @@ pub fn pinned_from_windows_taskbar() -> Vec<Pinned> {
 /// Abre algo a través del propio Explorador de Windows (`IShellDispatch2::ShellExecute` en la
 /// vista del escritorio). Así el programa nace hijo de explorer.exe, con permisos normales,
 /// aunque liquid-shell se esté ejecutando como administrador.
-fn launch_via_explorer(target: &str) -> windows::core::Result<()> {
+fn launch_via_explorer(target: &str, args: &str) -> windows::core::Result<()> {
     use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, IDispatch, IServiceProvider};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Shell::{
@@ -325,7 +325,7 @@ fn launch_via_explorer(target: &str) -> windows::core::Result<()> {
         let app: IShellDispatch2 = folder.Application()?.cast()?;
         app.ShellExecute(
             &BSTR::from(target),
-            &VARIANT::from(BSTR::new()),
+            &VARIANT::from(BSTR::from(args)),
             &VARIANT::from(BSTR::new()),
             &VARIANT::from(BSTR::from("open")),
             &VARIANT::from(1i32), // SW_SHOWNORMAL
@@ -368,7 +368,7 @@ pub fn launch(target: &str) {
     }
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        if launch_via_explorer(target).is_ok() {
+        if launch_via_explorer(target, "").is_ok() {
             return;
         }
         ShellExecuteW(
@@ -379,6 +379,17 @@ pub fn launch(target: &str) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// Abre un programa con argumentos, sin permisos de administrador (a través de Explorer).
+pub fn launch_with(file: &str, args: &str) {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if launch_via_explorer(file, args).is_ok() {
+            return;
+        }
+        ShellExecuteW(None, w!("open"), &HSTRING::from(file), &HSTRING::from(args), PCWSTR::null(), SW_SHOWNORMAL);
     }
 }
 

@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, w};
 
-use crate::gfx::{self, Text, color};
+use crate::gfx::{self, Text, color, ink};
 use crate::glasswin::{Comp, GlassWindow};
 
 pub const WM_MENU_CMD: u32 = 0x8000 + 2; // WM_APP + 2
@@ -82,8 +82,8 @@ fn draw(st: &mut State) {
     let Ok(dc) = st.glass.begin() else { return };
     let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
     let s = st.scale;
-    let fg = color(0.97, 0.97, 0.98, 1.0);
-    let muted = color(0.97, 0.97, 0.98, 0.55);
+    let fg = ink(1.0);
+    let muted = ink(0.55);
     let red: D2D1_COLOR_F = gfx::hex(0xFF8A80, 1.0);
     unsafe {
         rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
@@ -101,7 +101,7 @@ fn draw(st: &mut State) {
                     }
                 }
                 Entry::Separator => {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                    brush.SetColor(&ink(0.12));
                     let y = ((top + h / 2.0) * s).round() + 0.5;
                     rt.DrawLine(
                         windows_numerics::Vector2 { X: row.left + 8.0 * s, Y: y },
@@ -113,7 +113,7 @@ fn draw(st: &mut State) {
                 }
                 Entry::Item { label, check, danger, .. } => {
                     if st.hover == Some(i) {
-                        brush.SetColor(&color(1.0, 1.0, 1.0, 0.13));
+                        brush.SetColor(&ink(0.13));
                         rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
                     }
                     brush.SetColor(if *danger { &red } else { &fg });
@@ -269,6 +269,17 @@ pub fn show(entries: Vec<Entry>, cx: i32, bottom: i32, scale: f32, mon_left: i32
         unsafe {
             let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, bottom - h, w, h, SWP_SHOWWINDOW);
             let _ = SetForegroundWindow(st.hwnd);
+        }
+    });
+}
+
+/// Cambia el velo del menú al tema actual.
+pub fn apply_theme() {
+    MENU.with(|m| {
+        if let Ok(g) = m.try_borrow() {
+            if let Some(st) = g.as_ref() {
+                st.glass.apply_theme();
+            }
         }
     });
 }

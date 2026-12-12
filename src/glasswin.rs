@@ -11,7 +11,7 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, Compositor,
+    CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, Compositor,
     ContainerVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, SIZE};
@@ -81,6 +81,14 @@ pub struct GlassWindow {
     surface: CompositionDrawingSurface,
     surface_interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
+    veil: CompositionColorBrush,
+    /// Velo del modo oscuro; el del claro se deriva de él (misma opacidad, algo más densa).
+    dark_tint: Color,
+}
+
+/// Velo del cristal claro equivalente a uno oscuro.
+fn light_tint(dark: Color) -> Color {
+    Color { A: dark.A.saturating_add(20), R: 246, G: 246, B: 249 }
 }
 
 impl GlassWindow {
@@ -104,7 +112,8 @@ impl GlassWindow {
             backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
             let veil = c.CreateSpriteVisual()?;
             veil.SetRelativeSizeAdjustment(full)?;
-            veil.SetBrush(&c.CreateColorBrushWithColor(tint)?)?;
+            let veil_brush = c.CreateColorBrushWithColor(if crate::gfx::is_light() { light_tint(tint) } else { tint })?;
+            veil.SetBrush(&veil_brush)?;
 
             let surface = comp.gdev.CreateDrawingSurface(
                 Size { Width: 1.0, Height: 1.0 },
@@ -130,8 +139,14 @@ impl GlassWindow {
             children.InsertAtTop(&content)?;
 
             let surface_interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0) })
+            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0), veil: veil_brush, dark_tint: tint })
         }
+    }
+
+    /// Cambia el velo al tema actual (claro u oscuro).
+    pub fn apply_theme(&self) {
+        let c = if crate::gfx::is_light() { light_tint(self.dark_tint) } else { self.dark_tint };
+        let _ = self.veil.SetColor(c);
     }
 
     /// Ajusta superficie y recorte al tamaño de la ventana.

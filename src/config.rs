@@ -91,3 +91,133 @@ pub fn save_order(order: &[String]) {
     }
     let _ = std::fs::write(p, order.join("\n"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ajustes (panel de Configuración), en `ajustes.txt`: una línea `clave=valor` por opción.
+// Lo que falte o no se entienda toma el valor por defecto, que es como funcionaba antes.
+// ---------------------------------------------------------------------------------------------
+
+/// Qué hace la isla cuando hay una ventana maximizada delante.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IslaMax {
+    /// Se esconde hacia arriba y sale al llevar el ratón al borde.
+    Esconder,
+    /// Se queda una rayita fina.
+    Rayita,
+    /// Se queda compacta, como sin ventanas.
+    Visible,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tema {
+    Oscuro,
+    Claro,
+    /// Sigue el modo de las apps de Windows.
+    Auto,
+}
+
+#[derive(Clone, Debug)]
+pub struct Ajustes {
+    pub isla: bool,
+    pub sistema: bool,
+    pub claude: bool,
+    pub isla_max: IslaMax,
+    pub tema: Tema,
+    pub animaciones: bool,
+    pub lupa: bool,
+    /// Cada cuántos segundos se leen CPU y RAM.
+    pub refresco: u32,
+}
+
+impl Default for Ajustes {
+    fn default() -> Self {
+        Self { isla: true, sistema: true, claude: true, isla_max: IslaMax::Esconder, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2 }
+    }
+}
+
+fn ajustes_path() -> PathBuf {
+    dir().join("ajustes.txt")
+}
+
+pub fn load_ajustes() -> Ajustes {
+    let mut a = Ajustes::default();
+    let Ok(text) = std::fs::read_to_string(ajustes_path()) else { return a };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        let on = v == "si";
+        match k {
+            "isla" => a.isla = on,
+            "cpu_ram" => a.sistema = on,
+            "claude" => a.claude = on,
+            "animaciones" => a.animaciones = on,
+            "lupa" => a.lupa = on,
+            "isla_maximizada" => {
+                a.isla_max = match v {
+                    "rayita" => IslaMax::Rayita,
+                    "visible" => IslaMax::Visible,
+                    _ => IslaMax::Esconder,
+                }
+            }
+            "tema" => {
+                a.tema = match v {
+                    "claro" => Tema::Claro,
+                    "auto" => Tema::Auto,
+                    _ => Tema::Oscuro,
+                }
+            }
+            "refresco" => a.refresco = v.parse().ok().filter(|n| [2, 5, 10].contains(n)).unwrap_or(2),
+            _ => {}
+        }
+    }
+    a
+}
+
+pub fn save_ajustes(a: &Ajustes) {
+    let b = |x: bool| if x { "si" } else { "no" };
+    let text = format!(
+        "isla={}\ncpu_ram={}\nclaude={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\n",
+        b(a.isla),
+        b(a.sistema),
+        b(a.claude),
+        match a.isla_max {
+            IslaMax::Esconder => "esconder",
+            IslaMax::Rayita => "rayita",
+            IslaMax::Visible => "visible",
+        },
+        match a.tema {
+            Tema::Oscuro => "oscuro",
+            Tema::Claro => "claro",
+            Tema::Auto => "auto",
+        },
+        b(a.animaciones),
+        b(a.lupa),
+        a.refresco
+    );
+    let p = ajustes_path();
+    let _ = std::fs::create_dir_all(dir());
+    let tmp = p.with_extension("txt.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+/// ¿Windows está en modo claro para las apps?
+pub fn windows_light() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let mut v = 0u32;
+    let mut n = 4u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as _),
+            Some(&mut n),
+        )
+    };
+    ok.is_ok() && v != 0
+}

@@ -14,6 +14,8 @@ mod gfx;
 mod glasswin;
 mod config;
 mod control;
+mod cuenta;
+mod medidor;
 mod icons;
 mod media;
 mod menu;
@@ -47,6 +49,8 @@ static mut WM_TASKBAR_CREATED: u32 = 0;
 static mut KEEP_TASKBAR: bool = false;
 
 const CLASS: PCWSTR = w!("LiquidShellDock");
+/// Abre la Configuración (lo manda `liquid-shell --ajustes` a la instancia abierta).
+const WM_OPEN_SETTINGS: u32 = 0x8000 + 9;
 
 // Eventos de WinEvent que nos interesan.
 const EV_FOREGROUND: u32 = 0x0003;
@@ -239,6 +243,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     dock::TIMER_PANEL_ANIM => {
                         with_dock(|d| d.panel_anim_tick());
                     }
+                    dock::TIMER_METER => {
+                        with_dock(|d| d.meter_tick());
+                    }
                     dock::TIMER_MEDIA => {
                         with_dock(|d| d.media_tick());
                     }
@@ -246,11 +253,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            WM_OPEN_SETTINGS => {
+                with_dock(|d| d.open_settings(usize::MAX));
+                LRESULT(0)
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
                 if !KEEP_TASKBAR {
                     taskbar::hide();
                 }
-                with_dock(|d| d.layout());
+                with_dock(|d| {
+                    d.layout();
+                    d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
+                });
                 LRESULT(0)
             }
             WM_ENDSESSION => {
@@ -313,9 +327,11 @@ fn main() -> windows::core::Result<()> {
         // Instancia única. `liquid-shell --quit` cierra la que esté abierta.
         let _mutex = CreateMutexW(None, true, w!("Local\\LiquidShell"))?;
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
+        let settings = args.iter().any(|a| a == "--ajustes");
         if args.iter().any(|a| a == "--quit") || already {
             if let Ok(h) = FindWindowW(CLASS, None) {
-                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let msg = if settings && already { WM_OPEN_SETTINGS } else { WM_CLOSE };
+                let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
             }
             return Ok(());
         }
@@ -359,6 +375,7 @@ fn main() -> windows::core::Result<()> {
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
         // Si liquid-shell corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_OPEN_SETTINGS, MSGFLT_ALLOW, None);
 
 
         let pid = GetCurrentProcessId();
@@ -378,6 +395,9 @@ fn main() -> windows::core::Result<()> {
 
         if !KEEP_TASKBAR {
             taskbar::hide();
+        }
+        if settings {
+            let _ = PostMessageW(Some(hwnd), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
         }
 
         let flags = 0; // WINEVENT_OUTOFCONTEXT

@@ -8,6 +8,7 @@
 //! Consumo: sin animaciones activas no hay temporizadores de 60 fps; solo se redibuja cuando
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
 
+mod ajustes;
 mod island;
 
 use std::collections::HashMap;
@@ -40,7 +41,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::apps::{self, AppKey, AppWindow, Pinned};
 use crate::claude::{self, Shared as ClaudeShared, Usage};
-use crate::gfx::{self, Text, color, hex, level_color};
+use crate::gfx::{self, Text, color, hex, ink, level_color, paper};
 use crate::glasswin::{Comp, GlassWindow};
 use crate::media::{self, Media};
 use crate::tray::{self, TrayIcon};
@@ -56,6 +57,7 @@ pub const TIMER_SYS: usize = 3;
 pub const TIMER_TIP: usize = 4;
 pub const TIMER_MEDIA: usize = 5;
 pub const TIMER_PANEL_ANIM: usize = 10;
+pub use ajustes::TIMER_METER;
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
 // Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
@@ -91,6 +93,7 @@ enum PanelKind {
     Prod,
     Media,
     Tray,
+    Settings,
 }
 
 /// Zonas pulsables dentro del panel.
@@ -118,6 +121,12 @@ enum Hit {
     Day(usize),
     ProdDetail,
     ProdOpenClaude,
+    // Configuración
+    Opt(ajustes::Opt),
+    Seg(ajustes::Seg, usize),
+    AccLogin,
+    AccLogout,
+    OpenSettings,
 }
 
 /// Icono que se está arrastrando para reordenar.
@@ -244,6 +253,17 @@ pub struct Dock {
     order: Vec<String>,
     drag: Option<Drag>,
     slide: HashMap<String, f32>,
+    // Configuración
+    cfg: crate::config::Ajustes,
+    theme_applied: bool,
+    medidor: crate::medidor::Medidor,
+    lectura: crate::medidor::Lectura,
+    cuenta: crate::cuenta::Cuenta,
+    logout_confirm: bool,
+    /// Posición animada de cada interruptor (0 = apagado, 1 = encendido).
+    sw: HashMap<ajustes::Opt, f32>,
+    /// Última situación de la ventana de delante para la isla: (pantalla completa, maximizada).
+    island_ctx: (bool, bool),
 }
 
 impl Dock {
@@ -254,6 +274,14 @@ impl Dock {
         media_shared: media::Shared,
         activity_shared: crate::activity::Shared,
     ) -> windows::core::Result<Self> {
+        // El tema se decide antes de crear el cristal, que toma su velo de él.
+        let cfg = crate::config::load_ajustes();
+        gfx::set_light(match cfg.tema {
+            crate::config::Tema::Oscuro => false,
+            crate::config::Tema::Claro => true,
+            crate::config::Tema::Auto => crate::config::windows_light(),
+        });
+        crate::claude::set_enabled(cfg.claude);
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
         let d2d: ID2D1Factory = comp.factory.cast()?;
@@ -328,10 +356,18 @@ impl Dock {
             order: crate::config::load_order(),
             drag: None,
             slide: HashMap::new(),
+            cfg,
+            theme_applied: true,
+            medidor: crate::medidor::Medidor::new(),
+            lectura: Default::default(),
+            cuenta: Default::default(),
+            logout_confirm: false,
+            sw: HashMap::new(),
+            island_ctx: (false, false),
         };
         dock.refresh_windows();
         unsafe {
-            SetTimer(Some(hwnd), TIMER_SYS, 2000, None);
+            SetTimer(Some(hwnd), TIMER_SYS, dock.cfg.refresco * 1000, None);
         }
         Ok(dock)
     }
@@ -370,10 +406,10 @@ impl Dock {
         self.rebuild_items();
     }
 
-    /// Cada 2 s: CPU, RAM y reloj. Solo redibuja si algo visible cambia.
+    /// Cada 2 s (o lo elegido en Configuración): CPU, RAM y reloj. Solo redibuja si algo
+    /// visible cambia. Sin el elemento de CPU y RAM no se leen.
     pub fn sys_tick(&mut self) {
-        let cpu = self.cpu.sample();
-        let ram = sysinfo::ram();
+        let (cpu, ram) = if self.cfg.sistema { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
         let clock = sysinfo::clock();
         let changed = cpu.round() != self.cpu_pct.round()
             || ram.pct.round() != self.ram.pct.round()
@@ -391,6 +427,9 @@ impl Dock {
     }
 
     pub fn claude_updated(&mut self) {
+        if !self.cfg.claude {
+            return;
+        }
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
         self.invalidate();
         self.island_data_changed();
@@ -425,7 +464,10 @@ impl Dock {
     }
 
     pub fn activity_changed(&mut self) {
-        let new = self.activity_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        let mut new = self.activity_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        if !self.cfg.claude {
+            new.sessions.clear(); // sin Claude: solo micrófono y cámara
+        }
         let old = std::mem::replace(&mut self.activity, new);
         self.activity_updated(old);
         self.invalidate(); // insignia del elemento de Claude
@@ -510,8 +552,12 @@ impl Dock {
         let order = &self.order;
         items.sort_by_key(|it| order.iter().position(|k| *k == item_key(it)).unwrap_or(usize::MAX));
         // La música vive en la Dynamic Island.
-        items.push(Item::widget(Kind::Claude));
-        items.push(Item::widget(Kind::System));
+        if self.cfg.claude {
+            items.push(Item::widget(Kind::Claude));
+        }
+        if self.cfg.sistema {
+            items.push(Item::widget(Kind::System));
+        }
         if !self.tray.is_empty() {
             items.push(Item::widget(Kind::Tray));
         }
@@ -1032,7 +1078,8 @@ impl Dock {
     /// Avanza un paso. Devuelve `true` si sigue animando.
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(0.05);
+        // Sin animaciones, un paso largo lleva cada valor a su destino de golpe.
+        let dt = if self.cfg.animaciones { (now - self.last_tick).as_secs_f32().min(0.05) } else { 10.0 };
         self.last_tick = now;
         let mut moving = false;
 
@@ -1045,7 +1092,7 @@ impl Dock {
             moving = true;
         }
 
-        let target_mag = if self.inside { 1.0 } else { 0.0 };
+        let target_mag = if self.inside && self.cfg.lupa { 1.0 } else { 0.0 };
         self.mag += (target_mag - self.mag) * (1.0 - (-dt * 18.0).exp());
         if (target_mag - self.mag).abs() < 0.004 {
             self.mag = target_mag;
@@ -1131,7 +1178,7 @@ impl Dock {
             .collect();
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
-            let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None)?;
+            let brush: ID2D1SolidColorBrush = rt.CreateSolidColorBrush(&ink(0.10), None)?;
 
             // Cuerpo de cristal, desplazado a la posición de la cápsula.
             let mut base = Matrix3x2::default();
@@ -1151,7 +1198,7 @@ impl Dock {
                 let right_of_apps = fr.centers[apps_n - 1] + ICON * fr.scales[apps_n - 1] / 2.0;
                 let left_of_widgets = fr.centers[apps_n] - ICON * fr.scales[apps_n] / 2.0;
                 let x = ((right_of_apps + left_of_widgets) / 2.0 * s).round() + 0.5;
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.20));
+                brush.SetColor(&ink(0.20));
                 rt.DrawLine(
                     Vector2 { X: x, Y: (HEAD + PAD_Y + 4.0) * s },
                     Vector2 { X: x, Y: (HEAD + PAD_Y + ICON - 4.0) * s },
@@ -1184,7 +1231,7 @@ impl Dock {
                         if let Some(b) = &bitmaps[i] {
                             dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                         } else {
-                            brush.SetColor(&color(1.0, 1.0, 1.0, 0.25));
+                            brush.SetColor(&ink(0.25));
                             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
                         }
                         self.draw_indicator(&rt, &brush, i, cx, sh as f32);
@@ -1211,7 +1258,7 @@ impl Dock {
         let y = h - (PAD_Y / 2.0) * s;
         unsafe {
             if it.windows.contains(&self.foreground) {
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+                brush.SetColor(&ink(0.95));
                 let w = 5.0 * s;
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -1222,7 +1269,7 @@ impl Dock {
                     brush,
                 );
             } else {
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.60));
+                brush.SetColor(&ink(0.60));
                 rt.FillEllipse(
                     &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: y }, radiusX: 1.75 * s, radiusY: 1.75 * s },
                     brush,
@@ -1274,7 +1321,7 @@ impl Dock {
             unsafe {
                 match val {
                     Some(p) => brush.SetColor(&level_color(p as f32)),
-                    None => brush.SetColor(&color(1.0, 1.0, 1.0, 0.45)),
+                    None => brush.SetColor(&ink(0.45)),
                 }
             }
             let t = val.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
@@ -1289,8 +1336,8 @@ impl Dock {
         let w = 3.0 * s;
         let outer = (r.right - r.left) / 2.0 - w / 2.0 - 1.0 * s;
         let inner = outer - w * 1.8;
-        let track = color(1.0, 1.0, 1.0, 0.14);
-        let fill = |p: f32| if p >= 85.0 { hex(0xFF6B6B, 1.0) } else { color(0.96, 0.96, 0.97, 0.95) };
+        let track = ink(0.14);
+        let fill = |p: f32| if p >= 85.0 { hex(0xFF6B6B, 1.0) } else { ink(0.95) };
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, outer, w, self.cpu_pct, track, fill(self.cpu_pct));
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, inner, w, self.ram.pct, track, fill(self.ram.pct));
     }
@@ -1301,9 +1348,9 @@ impl Dock {
         let hm = self.clock.hm.clone();
         let date = self.clock.short_date.clone();
         let wide = D2D_RECT_F { left: r.left - 8.0 * s, right: r.right + 8.0 * s, ..r };
-        unsafe { brush.SetColor(&color(0.97, 0.97, 0.98, 1.0)) };
+        unsafe { brush.SetColor(&ink(1.0)) };
         self.text_in(rt, brush, &hm, D2D_RECT_F { bottom: r.top + h * 0.60, ..wide }, 13.0 * s, 700);
-        unsafe { brush.SetColor(&color(0.97, 0.97, 0.98, 0.62)) };
+        unsafe { brush.SetColor(&ink(0.62)) };
         self.text_in(rt, brush, &date, D2D_RECT_F { top: r.top + h * 0.56, ..wide }, 9.5 * s, 600);
     }
 }
@@ -1353,6 +1400,7 @@ impl Dock {
             PanelKind::Claude => (PANEL_W + DETAIL_W, self.panel_height()),
             PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
+            PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h()),
             PanelKind::Tray => {
                 let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
                 let _ = rows;
@@ -1398,7 +1446,10 @@ impl Dock {
         } else {
             // Encima del dock en su sitio de reposo (aunque ahora esté escondido o subiendo).
             let cap = self.capsule_rect();
-            let cx = wr.left + (fr.centers[i] * s).round() as i32;
+            let cx = match fr.centers.get(i) {
+                Some(c) => wr.left + (c * s).round() as i32,
+                None => (cap.left + cap.right) / 2,
+            };
             ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), cap.top - h - (10.0 * s) as i32)
         };
         let y = y.clamp(mon.top + 8, (mon.bottom - h - 8).max(mon.top + 8));
@@ -1423,6 +1474,12 @@ impl Dock {
     }
 
     fn panel_anim_start(&mut self) {
+        if !self.cfg.animaciones {
+            self.panel_anim = 1.0;
+            self.detail_anim = 1.0;
+            self.switches_step(0.0);
+            return;
+        }
         self.anim_last = Instant::now();
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_PANEL_ANIM, 8, None);
@@ -1435,10 +1492,11 @@ impl Dock {
         self.anim_last = Instant::now();
         self.panel_anim = (self.panel_anim + dt / 0.6).min(1.0);
         self.detail_anim = (self.detail_anim + dt / 0.45).min(1.0);
-        if self.panel.visible() && self.panel_kind == Some(PanelKind::Claude) {
+        let switching = self.switches_step(dt);
+        if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Settings)) {
             self.draw_panel();
         }
-        if (self.panel_anim >= 1.0 && self.detail_anim >= 1.0) || !self.panel.visible() {
+        if (self.panel_anim >= 1.0 && self.detail_anim >= 1.0 && !switching) || !self.panel.visible() {
             self.panel_anim = 1.0;
             self.detail_anim = 1.0;
             unsafe {
@@ -1469,6 +1527,7 @@ impl Dock {
             Some(PanelKind::Prod) => self.draw_prod_panel(),
             Some(PanelKind::Media) => self.draw_media_panel(),
             Some(PanelKind::Tray) => self.draw_tray_panel(),
+            Some(PanelKind::Settings) => self.draw_settings_panel(),
             None => {}
         }
     }
@@ -1486,9 +1545,9 @@ impl Dock {
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi;
         let usage = self.claude.clone().unwrap_or_default();
-        let fg = color(0.97, 0.97, 0.98, 1.0);
-        let muted = color(0.97, 0.97, 0.98, 0.55);
-        let faint = color(1.0, 1.0, 1.0, 0.10);
+        let fg = ink(1.0);
+        let muted = ink(0.55);
+        let faint = ink(0.10);
         // Columna izquierda: límites, cifras y gráfica. Derecha: detalle del día elegido.
         let (l, r) = (PANEL_PAD * s, (PANEL_W - PANEL_PAD) * s);
         let (dl, dr) = ((PANEL_W + 6.0) * s, pw as f32 - PANEL_PAD * s);
@@ -1576,7 +1635,7 @@ impl Dock {
             for (i, (val, name)) in stats.iter().enumerate() {
                 let x0 = l + (col_w + gap) * i as f32;
                 let cell = D2D_RECT_F { left: x0, top: y * s, right: x0 + col_w, bottom: (y + 54.0) * s };
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                brush.SetColor(&ink(0.06));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                 self.label(&rt, &brush, val, D2D_RECT_F { top: (y + 6.0) * s, bottom: (y + 32.0) * s, ..cell }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
                 self.label(&rt, &brush, name, D2D_RECT_F { top: (y + 30.0) * s, bottom: (y + 48.0) * s, ..cell }, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
@@ -1592,7 +1651,7 @@ impl Dock {
             let chip = D2D_RECT_F { left: r - 108.0 * s, top: (y - 3.0) * s, right: r, bottom: (y + 17.0) * s };
             self.hits.push((chip, Hit::Day(7)));
             let week_sel = self.sel_day == 7;
-            brush.SetColor(&if week_sel { hex(0xE8825A, 1.0) } else { color(1.0, 1.0, 1.0, if self.panel_hover == Some(Hit::Day(7)) { 0.18 } else { 0.10 }) });
+            brush.SetColor(&if week_sel { hex(0xE8825A, 1.0) } else { ink(if self.panel_hover == Some(Hit::Day(7)) { 0.18 } else { 0.10 }) });
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: chip, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
             self.label(&rt, &brush, "Toda la semana", chip, 10.5, 600, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
             let chart_top = y + 22.0;
@@ -1612,7 +1671,7 @@ impl Dock {
                 if d.future {
                     // Lo que queda de semana: hueco discontinuo, sin pulsar.
                     let ghost = D2D_RECT_F { top: (chart_top + chart_h - 10.0) * s, ..bar };
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.18));
+                    brush.SetColor(&ink(0.18));
                     rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ghost, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush, 1.0 * s, None);
                 } else {
                     let hit = D2D_RECT_F { left: x0 - 4.0 * s, top: chart_top * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
@@ -1620,15 +1679,15 @@ impl Dock {
                     brush.SetColor(&if selected {
                         hex(0xE8825A, 1.0)
                     } else if hover {
-                        color(1.0, 1.0, 1.0, 0.40)
+                        ink(0.40)
                     } else {
-                        color(1.0, 1.0, 1.0, 0.22)
+                        ink(0.22)
                     });
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bar, radiusX: 4.0 * s, radiusY: 4.0 * s }, &brush);
                 }
                 let letter = if plan { d.dow.clone() } else { letters[(self.clock.dow as usize + 7 - (6 - i)) % 7].to_string() };
                 let lr = D2D_RECT_F { left: x0 - 4.0 * s, top: (chart_top + chart_h + 3.0) * s, right: x1 + 4.0 * s, bottom: (chart_top + chart_h + 17.0) * s };
-                let lc = if d.future { color(1.0, 1.0, 1.0, 0.30) } else if self.sel_day == i { fg } else { muted };
+                let lc = if d.future { ink(0.30) } else if self.sel_day == i { fg } else { muted };
                 self.label(&rt, &brush, &letter, lr, 10.0, if self.sel_day == i || d.current { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, lc);
                 if d.current {
                     brush.SetColor(&hex(0xE8825A, 1.0));
@@ -1658,7 +1717,7 @@ impl Dock {
             self.label(&rt, &brush, "Se actualiza cada minuto · consultar no gasta uso", row(y, 16.0), 10.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
 
             // --- Columna derecha: detalle del día elegido ---
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.08));
+            brush.SetColor(&ink(0.08));
             rt.FillRectangle(&D2D_RECT_F { left: (PANEL_W - 3.0) * s, top: PANEL_PAD * s, right: (PANEL_W - 2.0) * s, bottom: ph as f32 - PANEL_PAD * s }, &brush);
             let drow = |y: f32, h: f32| D2D_RECT_F { left: dl, top: y * s, right: dr, bottom: (y + h) * s };
             let mut y = PANEL_PAD;
@@ -1706,7 +1765,7 @@ impl Dock {
             for (n, (val, name)) in [(claude::fmt_tokens(day.tokens), "tokens"), (day.msgs.to_string(), "respuestas")].iter().enumerate() {
                 let x0 = dl + n as f32 * (half + 8.0 * s);
                 let cell = D2D_RECT_F { left: x0, top: y * s, right: x0 + half, bottom: (y + 50.0) * s };
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                brush.SetColor(&ink(0.06));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cell, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                 self.label(&rt, &brush, val, D2D_RECT_F { top: (y + 5.0) * s, bottom: (y + 30.0) * s, ..cell }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
                 self.label(&rt, &brush, name, D2D_RECT_F { top: (y + 28.0) * s, bottom: (y + 45.0) * s, ..cell }, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
@@ -1849,9 +1908,9 @@ impl Dock {
             // Insignia: ecualizador (sonando) o pausa.
             let d = 13.0 * s;
             let c = Vector2 { X: r.right - d / 2.0 + 2.0 * s, Y: r.bottom - d / 2.0 + 2.0 * s };
-            brush.SetColor(&color(0.08, 0.08, 0.10, 0.92));
+            brush.SetColor(&paper(0.92));
             rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: d / 2.0, radiusY: d / 2.0 }, brush);
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+            brush.SetColor(&ink(0.95));
             let bw = 1.6 * s;
             if playing {
                 for (j, hgt) in [0.45f32, 0.85, 0.6].iter().enumerate() {
@@ -1875,7 +1934,7 @@ impl Dock {
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi * k;
         unsafe {
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+            brush.SetColor(&ink(0.12));
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
         }
         let icons: Vec<TrayIcon> = self.tray.iter().take(4).cloned().collect();
@@ -1898,7 +1957,7 @@ impl Dock {
     fn hover_fill(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, h: Hit, r: D2D_RECT_F, radius: f32) {
         if self.panel_hover == Some(h) {
             unsafe {
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                brush.SetColor(&ink(0.12));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, brush);
             }
         }
@@ -1909,8 +1968,8 @@ impl Dock {
         let Ok(dc) = self.panel.glass.begin() else { return };
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi;
-        let fg = color(0.97, 0.97, 0.98, 1.0);
-        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let fg = ink(1.0);
+        let muted = ink(0.58);
         let m = self.media.clone().unwrap_or_default();
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
         unsafe {
@@ -1957,7 +2016,7 @@ impl Dock {
             // Progreso
             let py = top + art + 18.0 * s;
             let track = D2D_RECT_F { left: l, top: py, right: r, bottom: py + 4.0 * s };
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+            brush.SetColor(&ink(0.14));
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 2.0 * s, radiusY: 2.0 * s }, &brush);
             let pos = m.position_now();
             if m.duration > 0.0 {
@@ -1979,7 +2038,7 @@ impl Dock {
                 let br = btn(c, rad);
                 self.hits.push((br, h));
                 if h == Hit::MediaPlay {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 1.0 } else { 0.92 }));
+                    brush.SetColor(&ink(if self.panel_hover == Some(h) { 1.0 } else { 0.92 }));
                     rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: c, Y: cy }, radiusX: rad, radiusY: rad }, &brush);
                 } else {
                     self.hover_fill(&rt, &brush, h, br, rad);
@@ -1987,7 +2046,7 @@ impl Dock {
             }
             let u = s;
             // Play / pausa (oscuro sobre el círculo blanco)
-            brush.SetColor(&color(0.08, 0.08, 0.10, 1.0));
+            brush.SetColor(&paper(1.0));
             if m.playing {
                 for dx in [-4.5f32, 4.5] {
                     let bar = D2D_RECT_F { left: cx + dx * u - 2.5 * u, top: cy - 8.0 * u, right: cx + dx * u + 2.5 * u, bottom: cy + 8.0 * u };
@@ -2031,8 +2090,8 @@ impl Dock {
         let Ok(dc) = self.panel.glass.begin() else { return };
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi;
-        let fg = color(0.97, 0.97, 0.98, 1.0);
-        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let fg = ink(1.0);
+        let muted = ink(0.58);
         let blue = hex(0x0A84FF, 1.0);
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
         let gap = CC_GAP * s;
@@ -2043,11 +2102,17 @@ impl Dock {
             gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
             let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
             let card = |rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, hover: bool| {
-                brush.SetColor(&color(1.0, 1.0, 1.0, if hover { 0.15 } else { 0.08 }));
+                brush.SetColor(&ink(if hover { 0.15 } else { 0.08 }));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 14.0 * s, radiusY: 14.0 * s }, brush);
             };
             let mut y = PANEL_PAD * s;
             self.label(&rt, &brush, "Centro de control", D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s }, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            // Configuración de liquid-shell
+            let gr = D2D_RECT_F { left: r - 28.0 * s, top: y - 3.0 * s, right: r, bottom: y + 25.0 * s };
+            self.hits.push((gr, Hit::OpenSettings));
+            self.hover_fill(&rt, &brush, Hit::OpenSettings, gr, 14.0 * s);
+            brush.SetColor(&fg);
+            self.glyph(&rt, &brush, '\u{E713}', gr, 14.0 * s);
             y += 30.0 * s;
 
             // --- Wi-Fi y Bluetooth (izquierda) + Ahora suena (derecha) ---
@@ -2072,7 +2137,7 @@ impl Dock {
                 card(&rt, &brush, rc, self.panel_hover == Some(h));
                 let on = state == Some(true);
                 let c = Vector2 { X: rc.left + 26.0 * s, Y: (rc.top + rc.bottom) / 2.0 };
-                brush.SetColor(&if on { blue } else { color(1.0, 1.0, 1.0, 0.16) });
+                brush.SetColor(&if on { blue } else { ink(0.16) });
                 rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 16.0 * s, radiusY: 16.0 * s }, &brush);
                 brush.SetColor(&fg);
                 self.glyph(&rt, &brush, g, D2D_RECT_F { left: c.X - 16.0 * s, top: c.Y - 16.0 * s, right: c.X + 16.0 * s, bottom: c.Y + 16.0 * s }, 14.0 * s);
@@ -2121,7 +2186,7 @@ impl Dock {
                         let br = D2D_RECT_F { left: cx + dx * s - 15.0 * s, top: cy - 14.0 * s, right: cx + dx * s + 15.0 * s, bottom: cy + 14.0 * s };
                         self.hits.push((br, h));
                         if self.panel_hover == Some(h) {
-                            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+                            brush.SetColor(&ink(0.14));
                             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 14.0 * s, radiusY: 14.0 * s }, &brush);
                         }
                         brush.SetColor(&fg);
@@ -2146,11 +2211,11 @@ impl Dock {
                 let rc = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + sq };
                 self.hits.push((rc, h));
                 if on {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.92));
+                    brush.SetColor(&ink(0.92));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 28.0 * s, radiusY: 28.0 * s }, &brush);
-                    brush.SetColor(&color(0.05, 0.05, 0.06, 1.0));
+                    brush.SetColor(&paper(1.0));
                 } else {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.18 } else { 0.10 }));
+                    brush.SetColor(&ink(if self.panel_hover == Some(h) { 0.18 } else { 0.10 }));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rc, radiusX: 28.0 * s, radiusY: 28.0 * s }, &brush);
                     brush.SetColor(&fg);
                 }
@@ -2184,7 +2249,7 @@ impl Dock {
                 let (a, b) = (rc.left + 38.0 * s, rc.right - 38.0 * s);
                 this.hits.push((D2D_RECT_F { left: a - 6.0 * s, top: cy - 14.0 * s, right: b + 6.0 * s, bottom: cy + 14.0 * s }, bar));
                 let track = D2D_RECT_F { left: a, top: cy - 3.0 * s, right: b, bottom: cy + 3.0 * s };
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
+                brush.SetColor(&ink(0.16));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                 let fx = a + (b - a) * val.clamp(0.0, 1.0);
                 brush.SetColor(&if dim { muted } else { fg });
@@ -2211,7 +2276,7 @@ impl Dock {
                     self.hits.push((row, Hit::Device(n)));
                     let hover = self.panel_hover == Some(Hit::Device(n));
                     if *def || hover {
-                        brush.SetColor(&color(1.0, 1.0, 1.0, if *def { 0.10 } else { 0.06 } + if hover { 0.06 } else { 0.0 }));
+                        brush.SetColor(&ink(if *def { 0.10 } else { 0.06 } + if hover { 0.06 } else { 0.0 }));
                         rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
                     }
                     let low = name.to_lowercase();
@@ -2240,7 +2305,7 @@ impl Dock {
                 let cr = D2D_RECT_F { left: gx + col as f32 * cell + 3.0 * s, top: gy + row as f32 * cell + 3.0 * s, right: gx + (col + 1) as f32 * cell - 3.0 * s, bottom: gy + (row + 1) as f32 * cell - 3.0 * s };
                 self.hits.push((cr, Hit::Tray(n)));
                 if self.panel_hover == Some(Hit::Tray(n)) {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.14));
+                    brush.SetColor(&ink(0.14));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                 }
                 if let Some(b) = self.tray_bitmap(&rt, ic) {
@@ -2461,6 +2526,11 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
+            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout => self.settings_action(h),
+            Hit::OpenSettings => {
+                let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
+                self.open_settings(i);
+            }
             Hit::QuickSettings => {
                 self.panel.hide();
                 apps::hotkey(&[VK_LWIN, VK_A]);
@@ -2543,8 +2613,8 @@ impl Dock {
         let Ok(dc) = self.panel.glass.begin() else { return };
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi;
-        let fg = color(0.97, 0.97, 0.98, 1.0);
-        let muted = color(0.97, 0.97, 0.98, 0.58);
+        let fg = ink(1.0);
+        let muted = ink(0.58);
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
         let usage = self.claude.clone().unwrap_or_default();
         let (need, work) = self.prod_lists();
@@ -2578,7 +2648,7 @@ impl Dock {
                     self.label(&rt, &brush, &format!("reinicia {}", l.resets), row(y, 18.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
                 }
                 let track = D2D_RECT_F { left: l, top: y + 22.0 * s, right: r, bottom: y + 28.0 * s };
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                brush.SetColor(&ink(0.12));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: track, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                 brush.SetColor(&c);
                 let w = (r - l) * pct.min(100) as f32 / 100.0;
@@ -2600,7 +2670,7 @@ impl Dock {
                     let card = D2D_RECT_F { left: l - 6.0 * s, top: *y, right: r + 6.0 * s, bottom: *y + 36.0 * s };
                     this.hits.push((card, Hit::Session(i)));
                     let hover = this.panel_hover == Some(Hit::Session(i));
-                    brush.SetColor(&color(1.0, 1.0, 1.0, if hover { 0.14 } else { 0.06 }));
+                    brush.SetColor(&ink(if hover { 0.14 } else { 0.06 }));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                     let (accent, g, state) = if x.waiting {
                         (0xFF6B6B, '\u{E72E}', "espera tu permiso".to_string())
@@ -2639,7 +2709,7 @@ impl Dock {
                 let x0 = l + n as f32 * (bw + 8.0 * s);
                 let br = D2D_RECT_F { left: x0, top: y, right: x0 + bw, bottom: y + 32.0 * s };
                 self.hits.push((br, h));
-                brush.SetColor(&color(1.0, 1.0, 1.0, if self.panel_hover == Some(h) { 0.16 } else { 0.08 }));
+                brush.SetColor(&ink(if self.panel_hover == Some(h) { 0.16 } else { 0.08 }));
                 rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                 brush.SetColor(&fg);
                 self.glyph(&rt, &brush, g, D2D_RECT_F { left: x0 + 8.0 * s, right: x0 + 30.0 * s, ..br }, 13.0 * s);
@@ -2670,6 +2740,7 @@ const CMD_MEDIA_PREV: usize = 62;
 const CMD_MEDIA_OPEN: usize = 63;
 const CMD_TRAY_PANEL: usize = 64;
 const CMD_QUICK: usize = 65;
+const CMD_SETTINGS: usize = 66;
 pub const CMD_QUIT: usize = 99;
 
 impl Dock {
@@ -2742,6 +2813,7 @@ impl Dock {
         }
         if it.kind != Kind::App {
             e.push(Entry::Separator);
+            e.push(item(CMD_SETTINGS, "Configuración de liquid-shell"));
             e.push(item(CMD_QUIT, "Salir de liquid-shell"));
         }
         let s = self.scale_dpi;
@@ -2768,6 +2840,7 @@ impl Dock {
             CMD_MEDIA_OPEN => self.open_media_app(),
             CMD_TRAY_PANEL => self.open_panel(PanelKind::Tray, i),
             CMD_QUICK => apps::hotkey(&[VK_LWIN, VK_A]),
+            CMD_SETTINGS => self.open_settings(i),
             CMD_CLAUDE_WEB => apps::launch("https://claude.ai/settings/usage"),
             CMD_TASKMGR => apps::launch("taskmgr.exe"),
             CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
