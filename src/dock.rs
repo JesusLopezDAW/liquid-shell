@@ -559,7 +559,8 @@ impl Dock {
         // Orden elegido arrastrando; lo que no tiene sitio guardado va al final.
         let order = &self.order;
         items.sort_by_key(|it| order.iter().position(|k| *k == item_key(it)).unwrap_or(usize::MAX));
-        // Apartado de Productividad (Configuración): la app de Claude y su uso, juntos y aparte.
+        // Apartado de Productividad (Configuración): la app de Claude y su uso, juntos y separados
+        // del resto por rayas.
         let prod = self.cfg.claude && self.cfg.productividad;
         let mut prod_start = None;
         if prod {
@@ -1245,23 +1246,22 @@ impl Dock {
             let icon_bottom = (HEAD + PAD_Y + ICON) * s;
             let apps_n = self.app_count();
 
-            // Apartado de Productividad: una cápsula de cristal dentro del dock que lo agrupa.
-            if let Some((ps, pe)) = self.prod.filter(|(a, b)| b > a) {
-                let l = fr.centers[ps] - ICON * fr.scales[ps] / 2.0 - 7.0;
-                let r = fr.centers[pe - 1] + ICON * fr.scales[pe - 1] / 2.0 + 7.0;
-                let well = D2D_RECT_F { left: l * s, top: (HEAD + 4.0) * s, right: r * s, bottom: (HEAD + CAP_H - 4.0) * s };
-                let rad = 14.0 * s;
-                brush.SetColor(&ink(0.07));
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: well, radiusX: rad, radiusY: rad }, &brush);
-                brush.SetColor(&color(1.0, 1.0, 1.0, if gfx::is_light() { 0.55 } else { 0.16 }));
-                let edge = D2D_RECT_F { left: well.left + 0.5, top: well.top + 0.5, right: well.right - 0.5, bottom: well.bottom - 0.5 };
-                rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: rad, radiusY: rad }, &brush, 1.0, None);
+            // Rayas divisorias: apps | (Productividad |) widgets, centradas en el hueco entre grupos.
+            let mut cuts: Vec<usize> = Vec::new();
+            match self.prod {
+                Some((ps, pe)) => {
+                    cuts.push(ps);
+                    cuts.push(pe);
+                }
+                None => cuts.push(apps_n),
             }
-            // Separador apps | widgets, centrado en el hueco entre ambos grupos.
-            if self.prod.is_none() && apps_n > 0 && apps_n < self.items.len() {
-                let right_of_apps = fr.centers[apps_n - 1] + ICON * fr.scales[apps_n - 1] / 2.0;
-                let left_of_widgets = fr.centers[apps_n] - ICON * fr.scales[apps_n] / 2.0;
-                let x = ((right_of_apps + left_of_widgets) / 2.0 * s).round() + 0.5;
+            for b in cuts {
+                if b == 0 || b >= self.items.len() {
+                    continue;
+                }
+                let right_of = fr.centers[b - 1] + ICON * fr.scales[b - 1] / 2.0;
+                let left_of = fr.centers[b] - ICON * fr.scales[b] / 2.0;
+                let x = ((right_of + left_of) / 2.0 * s).round() + 0.5;
                 brush.SetColor(&ink(0.20));
                 rt.DrawLine(
                     Vector2 { X: x, Y: (HEAD + PAD_Y + 4.0) * s },

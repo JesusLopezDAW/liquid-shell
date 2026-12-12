@@ -328,7 +328,7 @@ impl Dock {
                 (Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba"),
                 (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock"),
                 (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones"),
-                (Opt::Productividad, '\u{E821}', 0xFF9F0A, "Apartado de Productividad", "Claude y su uso, aparte en el dock"),
+                (Opt::Productividad, '\u{E821}', 0xFF9F0A, "Apartado de Productividad", "Claude y su uso juntos, entre rayas"),
             ];
             for (n, (o, g, c, name, sub)) in rows.into_iter().enumerate() {
                 let top = rc.top + (TITLE_H + n as f32 * ROW_H) * s;
