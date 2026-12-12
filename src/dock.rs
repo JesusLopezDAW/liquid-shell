@@ -1154,13 +1154,25 @@ impl Dock {
         // Una ventana maximizada normal tiene borde redimensionable; un juego o vídeo a pantalla
         // completa no, y además cubre el monitor entero.
         let resizable = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
-        let fullscreen = tracked
-            && got
-            && !resizable
-            && r.left <= mon.left
-            && r.top <= mon.top
-            && r.right >= mon.right
-            && r.bottom >= mon.bottom;
+        let covers = got && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+        // Pantalla completa: lo que dice Windows (juegos con Direct3D, presentaciones, "no molestar
+        // por pantalla completa") o cualquier ventana que cubra el monitor sin estar maximizada, como
+        // los juegos "en ventana sin bordes" (Fortnite). No hace falta que sea una de las del dock:
+        // muchos juegos no lo son.
+        let shell_fs = unsafe {
+            windows::Win32::UI::Shell::SHQueryUserNotificationState()
+                .map(|q| matches!(q.0, 2 | 3 | 4)) // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+                .unwrap_or(false)
+        };
+        let cls = apps::class_name(fg);
+        let is_desktop = matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") || fg.is_invalid();
+        let own = {
+            let mut pid = 0u32;
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, Some(&mut pid)) };
+            pid == self.own_pid
+        };
+        let zoomed = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(fg).as_bool() };
+        let fullscreen = !is_desktop && !own && (shell_fs || (covers && (!resizable || !zoomed)));
         let maximized = tracked && got && !fullscreen && r.top <= mon.top && r.left <= mon.left && r.right >= mon.right;
         self.island_context(fullscreen, maximized);
         self.island_poll(cursor);
