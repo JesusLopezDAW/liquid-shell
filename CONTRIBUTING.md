@@ -1,24 +1,58 @@
-# Cómo contribuir a liquid-shell
+# Contribuir a liquid-shell
 
-¡Gracias por querer mejorarlo! Todas las propuestas se revisan antes de aceptarse.
+¡Gracias por querer mejorarlo! Todas las propuestas se revisan antes de aceptarse, y cualquier ayuda cuenta: una idea, un fallo bien descrito o código.
 
 ## Ideas y fallos
 
-Abre un [issue](https://github.com/JesusLopezDAW/liquid-shell/issues) con:
-- qué hiciste, qué esperabas y qué pasó;
-- una captura o vídeo si es algo visual;
-- tu versión de Windows (`winver`) y la escala de pantalla.
+- **Propuesta**: usa la plantilla [Propuesta](https://github.com/JesusLopezDAW/liquid-shell/issues/new?template=propuesta.md). Cuenta el problema que resuelve antes que la solución.
+- **Fallo**: usa la plantilla [Fallo](https://github.com/JesusLopezDAW/liquid-shell/issues/new?template=fallo.md) con los pasos para reproducirlo, una captura si es visual, tu versión de Windows (`winver`) y la escala de pantalla.
+- Busca antes si ya existe una issue parecida: puedes sumarte con un 👍.
 
-## Cambios en el código
+## Preparar el entorno
 
-1. Haz un fork y crea una rama con un nombre claro (`isla-calendario`, `arreglo-bandeja`...).
-2. Compila y prueba: `cargo build --release` y `.\target\release\liquid-shell.exe --keep-taskbar`.
-3. Sigue el estilo del proyecto:
-   - textos de la interfaz y comentarios en español;
-   - nada de temporizadores rápidos si no hay animación (el consumo importa);
-   - estilo visual coherente: cristal, rejilla de 4 px, colores del resto de paneles.
-4. Abre una pull request explicando qué cambia y por qué, con capturas si toca la interfaz.
+1. Windows 11 y [Rust](https://rustup.rs) con las herramientas de compilación de Visual Studio (`instalar.ps1` las instala con winget si faltan).
+2. Clona tu fork y compila:
 
-## Estructura
+```powershell
+cargo build --release
+.\target\release\liquid-shell.exe --keep-taskbar   # prueba sin ocultar la barra de Windows
+.\target\release\liquid-shell.exe --quit           # cerrarlo
+.\tools\empaquetar.ps1                             # crea dist\liquid-shell-setup.exe
+```
 
-Mira la sección *Desarrollo* del [README](README.md) para saber dónde está cada cosa.
+Consejos:
+- Si tienes liquid-shell instalado, ciérralo antes de probar tu versión (clic derecho en el reloj del dock › Salir).
+- La versión instalada corre como administrador; para probar con clics automáticos lanza tu compilación **sin** elevar (Windows bloquea la entrada simulada hacia procesos elevados).
+- `liquid-shell.exe --uso-json archivo.json` guarda los datos de uso de Claude para revisarlos.
+
+## Mapa del código
+
+| Carpeta / archivo | Qué hace |
+|---|---|
+| `src/main.rs` | Arranque, bucle de mensajes y eventos de ventanas |
+| `src/dock.rs` | Dock: disposición, dibujo, ratón, paneles (Claude, Productividad, centro de control) |
+| `src/dock/island.rs` | Dynamic Island |
+| `src/usage.rs`, `src/claude.rs` | Uso y límites de Claude |
+| `src/activity.rs` | Sesiones de Claude Code y micrófono/cámara |
+| `src/tray.rs` | Bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía a explorer) |
+| `src/media.rs`, `src/audio.rs`, `src/control.rs` | Música, sonido y centro de control |
+| `src/glasswin.rs`, `src/gfx.rs` | Cristal (Windows.UI.Composition) y dibujo (Direct2D) |
+| `instalador/` | Instalador gráfico (lleva dentro el programa compilado) |
+| `tools/` | Empaquetado, cursores e icono |
+
+## Normas del proyecto
+
+- **Consumo mínimo**: nada de temporizadores rápidos si no hay animación; redibujar solo cuando algo cambia. Si añades algo, mide memoria y CPU antes y después.
+- **Interfaz en español**, con los textos claros y cortos.
+- **Estilo coherente**: cristal, rejilla de 4 px, radios y colores como el resto de paneles; nada apiñado.
+- **Errores amables**: si un problema es conocido y tiene solución, se explica con su arreglo, no como «fallo».
+- Comentarios en español explicando el *porqué*, no el *qué*.
+
+## Pull requests
+
+1. Una rama por cambio, con nombre claro (`isla-calendario`, `arreglo-bandeja`).
+2. Comprueba que `cargo build --release` no da avisos.
+3. Explica qué cambia y por qué, y añade capturas o un vídeo si toca la interfaz.
+4. Enlaza la issue que resuelve (`Cierra #12`).
+
+Las reviso todas; puede que pida ajustes antes de aceptarla.
