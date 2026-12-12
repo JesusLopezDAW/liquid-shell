@@ -40,11 +40,99 @@ const GAP: f32 = 8.0;
 const RADIUS: f32 = 20.0;
 const CARD_R: f32 = 14.0;
 
+/// Una tarjeta: una ventana o un grupo de ajuste (varias ventanas lado a lado, como Windows).
 struct Card {
-    hwnd: HWND,
+    /// (ventana, miniatura de DWM, rectángulo en pantalla). La primera es la de la app.
+    members: Vec<(HWND, isize, RECT)>,
     title: String,
-    thumb: isize,
     minimized: bool,
+}
+
+impl Card {
+    fn hwnd(&self) -> HWND {
+        self.members[0].0
+    }
+}
+
+fn frame_rect(h: HWND) -> RECT {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    let mut r = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, size_of::<RECT>() as u32).is_err() {
+            let _ = GetWindowRect(h, &mut r);
+        }
+    }
+    r
+}
+
+fn area(r: &RECT) -> i64 {
+    ((r.right - r.left).max(0) as i64) * ((r.bottom - r.top).max(0) as i64)
+}
+
+fn overlap(a: &RECT, b: &RECT) -> i64 {
+    let w = (a.right.min(b.right) - a.left.max(b.left)).max(0) as i64;
+    let h = (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0) as i64;
+    w * h
+}
+
+/// Grupos de ajuste de Windows 11 (ventanas encajadas lado a lado). Windows no los publica, así
+/// que se reconocen por la forma: varias ventanas visibles del mismo monitor, de las de más arriba,
+/// que no se pisan y entre todas llenan el área de trabajo.
+fn snap_groups() -> Vec<Vec<HWND>> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+    // En orden Z (la de más arriba primero).
+    let wins: Vec<HWND> = crate::apps::enum_app_windows(own).into_iter().map(|w| w.hwnd).filter(|h| unsafe { !IsIconic(*h).as_bool() && IsWindowVisible(*h).as_bool() }).collect();
+    let mut groups: Vec<Vec<HWND>> = Vec::new();
+    let mut used: Vec<HWND> = Vec::new();
+    for &first in &wins {
+        if used.contains(&first) {
+            continue;
+        }
+        let mon = unsafe { MonitorFromWindow(first, MONITOR_DEFAULTTONEAREST) };
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(mon, &mut mi);
+        }
+        let work = mi.rcWork;
+        let inside = |r: &RECT| r.left >= work.left - 8 && r.top >= work.top - 8 && r.right <= work.right + 8 && r.bottom <= work.bottom + 8;
+        let fr = frame_rect(first);
+        // Una maximizada ya llena la pantalla sola: no es un grupo.
+        if !inside(&fr) || area(&fr) * 100 >= area(&work) * 95 {
+            continue;
+        }
+        let mut members = vec![(first, fr)];
+        let mut covered = area(&fr);
+        for &h in &wins {
+            if h == first || used.contains(&h) || unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } != mon {
+                continue;
+            }
+            let r = frame_rect(h);
+            if !inside(&r) {
+                continue;
+            }
+            // Si pisa a alguna de las de arriba, está detrás de ellas: no forma parte del mosaico.
+            if members.iter().any(|(_, m)| overlap(m, &r) * 50 > area(&r).min(area(m))) {
+                continue;
+            }
+            members.push((h, r));
+            covered += area(&r);
+            if covered * 100 >= area(&work) * 96 {
+                break;
+            }
+        }
+        if members.len() >= 2 && covered * 100 >= area(&work) * 96 {
+            used.extend(members.iter().map(|(h, _)| *h));
+            groups.push(members.into_iter().map(|(h, _)| h).collect());
+        }
+    }
+    groups
+}
+
+/// ¿Alguna de estas ventanas está en un grupo de ajuste? (para enseñar la vista previa aunque la
+/// app tenga una sola ventana).
+pub fn any_grouped(wins: &[HWND]) -> bool {
+    snap_groups().iter().any(|g| g.iter().any(|h| wins.contains(h)))
 }
 
 struct State {
@@ -59,6 +147,8 @@ struct State {
     anchor: RECT,
     tracking: bool,
     outside: u8,
+    /// Ventanas de la app del icono: la × de un grupo solo cierra estas, no las de otras apps.
+    app_wins: Vec<HWND>,
 }
 
 thread_local! {
@@ -100,32 +190,66 @@ fn short_title(t: &str) -> String {
     t.to_string()
 }
 
-fn release(st: &mut State) {
-    for c in st.cards.drain(..) {
-        if c.thumb != 0 {
+fn unregister(c: &Card) {
+    for (_, t, _) in &c.members {
+        if *t != 0 {
             unsafe {
-                let _ = DwmUnregisterThumbnail(c.thumb);
+                let _ = DwmUnregisterThumbnail(*t);
             }
         }
     }
 }
 
+fn release(st: &mut State) {
+    for c in st.cards.drain(..) {
+        unregister(&c);
+    }
+}
+
 fn place_thumbs(st: &State) {
+    let s = st.scale;
     for (i, c) in st.cards.iter().enumerate() {
-        if c.thumb == 0 {
-            continue;
-        }
-        unsafe {
-            let Ok(src) = DwmQueryThumbnailSourceSize(c.thumb) else { continue };
+        let tb = thumb_box(i, s);
+        let set = |t: isize, dest: RECT| unsafe {
             let props = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-                rcDestination: fit(src, thumb_box(i, st.scale)),
+                rcDestination: dest,
                 opacity: 255,
                 fVisible: true.into(),
                 fSourceClientAreaOnly: false.into(),
                 ..Default::default()
             };
-            let _ = DwmUpdateThumbnailProperties(c.thumb, &props);
+            let _ = DwmUpdateThumbnailProperties(t, &props);
+        };
+        if c.members.len() == 1 {
+            let t = c.members[0].1;
+            if t != 0 {
+                if let Ok(src) = unsafe { DwmQueryThumbnailSourceSize(t) } {
+                    set(t, fit(src, tb));
+                }
+            }
+            continue;
+        }
+        // Grupo: cada ventana en su sitio, a escala, dentro del hueco (como en la pantalla).
+        let bb = c.members.iter().fold(c.members[0].2, |a, (_, _, r)| RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) });
+        let k = ((tb.right - tb.left) / (bb.right - bb.left).max(1) as f32).min((tb.bottom - tb.top) / (bb.bottom - bb.top).max(1) as f32);
+        let ox = tb.left + ((tb.right - tb.left) - (bb.right - bb.left) as f32 * k) / 2.0;
+        let oy = tb.top + ((tb.bottom - tb.top) - (bb.bottom - bb.top) as f32 * k) / 2.0;
+        let g = 2.0 * s; // un hilo de separación entre ventanas
+        for (_, t, r) in &c.members {
+            if *t == 0 {
+                continue;
+            }
+            let dest = D2D_RECT_F {
+                left: ox + (r.left - bb.left) as f32 * k + g / 2.0,
+                top: oy + (r.top - bb.top) as f32 * k + g / 2.0,
+                right: ox + (r.right - bb.left) as f32 * k - g / 2.0,
+                bottom: oy + (r.bottom - bb.top) as f32 * k - g / 2.0,
+            };
+            // La miniatura incluye el borde invisible de la ventana: se encaja en su rectángulo.
+            if let Ok(src) = unsafe { DwmQueryThumbnailSourceSize(*t) } {
+                set(*t, fit(src, dest));
+            }
         }
     }
 }
@@ -160,7 +284,7 @@ fn draw(st: &mut State) {
             let tb = thumb_box(i, s);
             brush.SetColor(&ink(0.05));
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tb, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
-            if c.minimized || c.thumb == 0 {
+            if c.minimized || c.members.iter().all(|m| m.1 == 0) {
                 brush.SetColor(&ink(0.55));
                 if let Some(f) = st.text.format(11.5 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
                     st.text.draw(&rt, &f, "Minimizada", tb, &brush);
@@ -233,18 +357,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let h = hit(st, x, y);
                 if let Some(i) = h {
-                    let target = st.cards[i].hwnd;
+                    let target = st.cards[i].hwnd();
+                    let group: Vec<HWND> = st.cards[i].members.iter().map(|m| m.0).collect();
                     let r = title_close(i, st.scale);
                     let on_close = (x as f32) >= r.left && (x as f32) <= r.right && (y as f32) >= r.top && (y as f32) <= r.bottom;
                     if on_close || msg == WM_MBUTTONUP {
                         // Cerrar esa ventana: su tarjeta desaparece y el resto se recoloca.
-                        crate::apps::close(target);
-                        let c = st.cards.remove(i);
-                        if c.thumb != 0 {
-                            unsafe {
-                                let _ = DwmUnregisterThumbnail(c.thumb);
-                            }
+                        for h in group.iter().filter(|h| st.app_wins.contains(h)) {
+                            crate::apps::close(*h);
                         }
+                        let _ = target;
+                        let c = st.cards.remove(i);
+                        unregister(&c);
                         st.hover = None;
                         if st.cards.is_empty() {
                             hide_st(st);
@@ -253,7 +377,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         }
                     } else {
                         hide_st(st);
-                        crate::apps::focus(target);
+                        // Un grupo se trae entero (las demás primero; la de la app, encima).
+                        for h in group.iter().rev() {
+                            crate::apps::focus(*h);
+                        }
                     }
                 }
                 Some(LRESULT(0))
@@ -356,7 +483,7 @@ pub fn init(comp: &Comp) -> windows::core::Result<()> {
             None,
         )?;
         let glass = GlassWindow::new(comp, hwnd, Color { A: 190, R: 20, G: 20, B: 24 })?;
-        let st = State { hwnd, glass, text: Text::new()?, cards: Vec::new(), hover: None, hover_close: false, scale: 1.0, anchor: RECT::default(), tracking: false, outside: 0 };
+        let st = State { hwnd, glass, text: Text::new()?, cards: Vec::new(), hover: None, hover_close: false, scale: 1.0, anchor: RECT::default(), tracking: false, outside: 0, app_wins: Vec::new() };
         PREVIEW.with(|p| *p.borrow_mut() = Some(st));
         Ok(())
     }
@@ -373,17 +500,40 @@ pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_l
         st.anchor = anchor;
         st.hover = None;
         st.outside = 0;
+        st.app_wins = wins.to_vec();
         st.glass.apply_theme();
         // Las que caben en el ancho del monitor.
         let max = (((mon_right - mon_left) as f32 / scale - PAD * 2.0 - 16.0) / (CARD_W + GAP)).floor().max(1.0) as usize;
-        for &h in wins.iter().take(max) {
-            let minimized = unsafe { IsIconic(h).as_bool() };
-            let thumb = if minimized { 0 } else { unsafe { DwmRegisterThumbnail(st.hwnd, h).unwrap_or(0) } };
-            let mut title = short_title(&crate::apps::window_title(h));
-            if title.is_empty() {
-                title = "Ventana".into();
+        let groups = snap_groups();
+        let mut done: Vec<HWND> = Vec::new();
+        for &h in wins {
+            if st.cards.len() >= max || done.contains(&h) {
+                continue;
             }
-            st.cards.push(Card { hwnd: h, title, thumb, minimized });
+            let minimized = unsafe { IsIconic(h).as_bool() };
+            let name = |w: HWND| {
+                let t = short_title(&crate::apps::window_title(w));
+                if t.is_empty() { "Ventana".to_string() } else { t }
+            };
+            // Esta ventana y las de su grupo (si lo tiene), la de la app primero.
+            let mut members = vec![h];
+            if let Some(g) = groups.iter().find(|g| g.contains(&h)) {
+                members.extend(g.iter().copied().filter(|w| *w != h));
+            }
+            done.extend(members.iter().copied());
+            let title = if members.len() > 1 { format!("Grupo · {}", members.iter().map(|w| name(*w)).collect::<Vec<_>>().join(" · ")) } else { name(h) };
+            let members = members
+                .into_iter()
+                .map(|w| {
+                    let t = if minimized { 0 } else { unsafe { DwmRegisterThumbnail(st.hwnd, w).unwrap_or(0) } };
+                    let mut r = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(w, &mut r);
+                    }
+                    (w, t, r)
+                })
+                .collect();
+            st.cards.push(Card { members, title, minimized });
         }
         let (lw, lh) = size_of_cards(st.cards.len());
         let (w, h) = ((lw * scale).round() as i32, (lh * scale).round() as i32);

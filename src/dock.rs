@@ -961,7 +961,10 @@ impl Dock {
         let icon_top = HEAD + PAD_Y - (fr.scales[i] - 1.0) * ICON;
         let bottom = wr.top + ((icon_top - 8.0) * s).round() as i32;
         // Varias ventanas: vista previa de cada una en vez del nombre.
-        if self.items[i].kind == Kind::App && self.items[i].windows.len() >= 2 {
+        // (o una sola, si está en un grupo de ajuste de Windows: se enseña el grupo).
+        if self.items[i].kind == Kind::App
+            && (self.items[i].windows.len() >= 2 || (self.items[i].windows.len() == 1 && crate::preview::any_grouped(&self.items[i].windows)))
+        {
             let half = (ICON * fr.scales[i] * s / 2.0).round() as i32;
             let anchor = RECT { left: cx - half, top: wr.top + (icon_top * s).round() as i32, right: cx + half, bottom: wr.bottom };
             let mon = self.monitor_rect();
