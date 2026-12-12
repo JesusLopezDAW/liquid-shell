@@ -665,6 +665,7 @@ impl Dock {
             IHit::Claude => {
                 if let Some(i) = self.items.iter().position(|it| it.kind == Kind::Claude) {
                     self.island_rest();
+                    self.panel_from_island = true;
                     self.open_panel(PanelKind::Claude, i);
                 }
             }

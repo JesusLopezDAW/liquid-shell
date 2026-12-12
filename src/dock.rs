@@ -228,6 +228,8 @@ pub struct Dock {
     bright_sent: Instant,
     // Panel de Claude: animación al abrir y día elegido en la gráfica
     panel_anim: f32,
+    /// El próximo panel se abre desde la isla (se coloca debajo de ella).
+    pub panel_from_island: bool,
     detail_anim: f32,
     sel_day: usize,
     anim_last: Instant,
@@ -313,6 +315,7 @@ impl Dock {
             bright_drag: false,
             bright_sent: Instant::now(),
             panel_anim: 1.0,
+            panel_from_island: false,
             detail_anim: 1.0,
             sel_day: 6,
             anim_last: Instant::now(),
@@ -1312,6 +1315,8 @@ impl Dock {
 
 const PANEL_W: f32 = 312.0;
 const DETAIL_W: f32 = 268.0;
+/// Alto de la isla abierta (para colocar paneles debajo).
+const EXP_ISLAND_H: f32 = 200.0;
 
 /// Curva de salida suave para las animaciones del panel.
 fn ease_out(t: f32) -> f32 {
@@ -1385,9 +1390,19 @@ impl Dock {
         let w = (pw * s).round() as i32;
         let h = (ph * s).round() as i32;
         let mon = self.monitor_rect();
-        let cx = wr.left + (fr.centers[i] * s).round() as i32;
-        let x = (cx - w / 2).clamp(mon.left + 8, mon.right - w - 8);
-        let y = wr.top + (HEAD * s) as i32 - h - (10.0 * s) as i32;
+        let (x, y) = if self.panel_from_island {
+            // Abierto desde la isla: debajo de ella, centrado arriba.
+            self.panel_from_island = false;
+            let cx = (mon.left + mon.right) / 2;
+            let top = mon.top + ((EXP_ISLAND_H + 14.0) * s) as i32;
+            ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), top)
+        } else {
+            // Encima del dock en su sitio de reposo (aunque ahora esté escondido o subiendo).
+            let cap = self.capsule_rect();
+            let cx = wr.left + (fr.centers[i] * s).round() as i32;
+            ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), cap.top - h - (10.0 * s) as i32)
+        };
+        let y = y.clamp(mon.top + 8, (mon.bottom - h - 8).max(mon.top + 8));
         self.panel.show(x, y, w, h, PANEL_RADIUS * s);
         if kind == PanelKind::Claude {
             // Por defecto, el tramo en curso de la semana del plan (o hoy).
@@ -1699,7 +1714,7 @@ impl Dock {
             }
             y += 50.0 + 16.0;
             let palette = [0xE8825A, 0x7AA2F7, 0x5FD68A, 0xC792EA, 0xFFB347];
-            self.label(&rt, &brush, "Solo Claude Code en este PC (sin chats ni otros equipos)", drow(y - 10.0, 14.0), 10.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            self.label(&rt, &brush, "Solo Claude Code de este PC", drow(y - 10.0, 14.0), 10.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             y += 8.0;
             for (head, list) in [("En qué proyectos", &day.projects), ("Con qué modelos", &day.models)] {
                 self.label(&rt, &brush, head, drow(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
