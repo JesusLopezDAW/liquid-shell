@@ -2159,7 +2159,11 @@ impl Dock {
                 this.label(&rt, &brush, &pct, D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + 8.0 * s, right: rc.right - 14.0 * s, bottom: rc.top + 26.0 * s }, 11.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
                 let cy = rc.top + 44.0 * s;
                 let gl = D2D_RECT_F { left: rc.left + 6.0 * s, top: cy - 12.0 * s, right: rc.left + 32.0 * s, bottom: cy + 12.0 * s };
-                this.hits.push((gl, left_g.0));
+                // El icono izquierdo solo es pulsable si hace otra cosa (silenciar); si fuera la misma
+                // zona que la barra, el clic se calcularía sobre el icono y no sobre la barra.
+                if left_g.0 != bar {
+                    this.hits.push((gl, left_g.0));
+                }
                 brush.SetColor(&fg);
                 this.glyph(&rt, &brush, left_g.1, gl, 12.0 * s);
                 this.glyph(&rt, &brush, right_g, D2D_RECT_F { left: rc.right - 32.0 * s, top: cy - 12.0 * s, right: rc.right - 6.0 * s, bottom: cy + 12.0 * s }, 14.0 * s);
@@ -2311,7 +2315,16 @@ impl Dock {
     /// Brillo según la X del ratón. DDC/CI es lento: como mucho una orden cada 150 ms, y la
     /// última al soltar.
     fn set_brightness_at(&mut self, fx: f32, last: bool) {
-        let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == Hit::BrightBar).copied() else { return };
+        // La zona más ancha de la barra (por si hubiera varias).
+        let Some((r, _)) = self
+            .hits
+            .iter()
+            .filter(|(_, h)| *h == Hit::BrightBar)
+            .max_by(|a, b| (a.0.right - a.0.left).total_cmp(&(b.0.right - b.0.left)))
+            .copied()
+        else {
+            return;
+        };
         let s = self.scale_dpi;
         let (a, b) = (r.left + 6.0 * s, r.right - 6.0 * s);
         let v = (((fx - a) / (b - a)).clamp(0.0, 1.0) * 100.0).round() as u32;
@@ -2362,6 +2375,12 @@ impl Dock {
                 }
                 let sx = pr.left + ((r.left + r.right) / 2.0) as i32;
                 let sy = pr.top + ((r.top + r.bottom) / 2.0) as i32;
+                let mut pid = 0u32;
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(icon.owner, Some(&mut pid));
+                }
+                // Solo con clic derecho (menú); con clic izquierdo se abre la app y el panel debe cerrarse.
+                crate::panel::keep_for_pid(if right { pid } else { 0 });
                 tray::click(&icon, right, double, sx, sy);
             }
             Hit::VolMute => {

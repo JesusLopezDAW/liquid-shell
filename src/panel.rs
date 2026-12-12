@@ -22,6 +22,31 @@ static OWNER: AtomicIsize = AtomicIsize::new(0);
 /// Momento (GetTickCount) en que el panel se cerró por perder el foco.
 static HIDDEN_AT: AtomicU32 = AtomicU32::new(0);
 
+/// Proceso cuyo menú puede abrirse encima del panel (icono de la bandeja pulsado): mientras
+/// su menú esté delante, el panel no se cierra.
+static KEEP_PID: AtomicU32 = AtomicU32::new(0);
+
+pub fn keep_for_pid(pid: u32) {
+    KEEP_PID.store(pid, Ordering::Relaxed);
+}
+
+/// ¿La ventana `h` justifica dejar el panel abierto? (captura, menú emergente o la app del icono)
+fn keeps_open(h: HWND) -> bool {
+    if h.is_invalid() {
+        return false;
+    }
+    if crate::apps::is_capture_tool(h) || crate::apps::class_name(h) == "#32768" {
+        return true;
+    }
+    let keep = KEEP_PID.load(Ordering::Relaxed);
+    if keep == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid == keep
+}
+
 /// ¿Se acaba de cerrar el panel (por el mismo clic que lo volvería a abrir)?
 pub fn just_hidden() -> bool {
     let t = HIDDEN_AT.load(Ordering::Relaxed);
@@ -45,15 +70,16 @@ pub struct Panel {
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 && crate::apps::is_capture_tool(HWND(lp.0 as _)) => {
-                // Impr Pant / Recortes: dejar el panel a la vista para poder capturarlo y
-                // cerrarlo cuando termine la captura.
+            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 && keeps_open(HWND(lp.0 as _)) => {
+                // Impr Pant / Recortes o el menú de un icono de la bandeja: el panel sigue a la
+                // vista y se cierra cuando eso termine y el foco vaya a otra parte.
                 SetTimer(Some(hwnd), 1, 300, None);
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == 1 => {
-                if !crate::apps::is_capture_tool(GetForegroundWindow()) {
+                if !keeps_open(GetForegroundWindow()) {
                     let _ = KillTimer(Some(hwnd), 1);
+                    KEEP_PID.store(0, Ordering::Relaxed);
                     if GetForegroundWindow() != hwnd {
                         HIDDEN_AT.store(GetTickCount(), Ordering::Relaxed);
                         let _ = ShowWindow(hwnd, SW_HIDE);
