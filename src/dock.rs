@@ -1326,7 +1326,9 @@ impl Dock {
         // Izquierda: cabecera + 2 límites + semana + cifras + gráfica + pie
         let u = self.claude.as_ref();
         let week_rows = u.map(|u| u.scoped.len() + u.breakdown.len()).unwrap_or(0) as f32;
-        let left = PANEL_PAD + 30.0 + 2.0 * 80.0 + 6.0 + 20.0 + week_rows * 20.0 + 14.0 + 54.0 + 16.0 + 86.0 + 14.0 + 18.0 + 16.0 + PANEL_PAD;
+        let resets = u.map(|u| u.resets.len()).unwrap_or(0) as f32;
+        let resets_h = if resets > 0.0 { 20.0 + resets * 20.0 + 8.0 } else { 0.0 };
+        let left = PANEL_PAD + 30.0 + 2.0 * 80.0 + 6.0 + 20.0 + week_rows * 20.0 + 14.0 + 54.0 + 16.0 + 86.0 + 14.0 + resets_h + 18.0 + 16.0 + PANEL_PAD;
         // Derecha: el día con más filas, para que el panel no cambie de alto al cambiar de día.
         let rows = |l: usize| l.max(1) as f32 * 32.0 + 20.0 + 10.0;
         let right = u
@@ -1620,6 +1622,22 @@ impl Dock {
                 }
             }
             y += 86.0 + 14.0;
+            // Restablecimientos gratis
+            if !usage.resets.is_empty() {
+                let total: u32 = usage.resets.iter().map(|r| r.1).sum();
+                self.label(&rt, &brush, "Restablecimientos gratis", row(y, 16.0), 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                self.label(&rt, &brush, &format!("{total} disponibles"), row(y, 16.0), 11.5, 600, DWRITE_TEXT_ALIGNMENT_TRAILING, hex(0x5FD68A, 1.0));
+                y += 20.0;
+                for (name, n, exp) in &usage.resets {
+                    let txt = format!("{name} · {n}");
+                    self.label(&rt, &brush, &txt, row(y, 18.0), 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                    if !exp.is_empty() {
+                        self.label(&rt, &brush, &format!("caduca {exp}"), row(y, 18.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+                    }
+                    y += 20.0;
+                }
+                y += 8.0;
+            }
             let credits = usage.credits.clone().unwrap_or_else(|| "Créditos extra: sin datos".into());
             self.label(&rt, &brush, &credits, row(y, 16.0), 11.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             y += 18.0;
