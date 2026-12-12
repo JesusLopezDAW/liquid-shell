@@ -1460,7 +1460,8 @@ impl Dock {
             // Abierto desde la isla: debajo de ella, centrado arriba.
             self.panel_from_island = false;
             let cx = (mon.left + mon.right) / 2;
-            let top = mon.top + ((EXP_ISLAND_H + 14.0) * s) as i32;
+            let float = if self.cfg.isla_flotante { 8.0 } else { 0.0 };
+            let top = mon.top + ((EXP_ISLAND_H + 14.0 + float) * s) as i32;
             ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), top)
         } else {
             // Encima del dock en su sitio de reposo (aunque ahora esté escondido o subiendo).

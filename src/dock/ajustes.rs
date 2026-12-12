@@ -32,6 +32,7 @@ pub enum Opt {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Seg {
     IslaMax,
+    IslaForma,
     Tema,
     Refresco,
 }
@@ -47,11 +48,13 @@ const CARD_R: f32 = 14.0;
 
 const H_ELEMENTOS: f32 = TITLE_H + 3.0 * ROW_H + 8.0;
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
+/// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
+const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
 const H_CUENTA: f32 = TITLE_H + 44.0 + 12.0 + 32.0 + 14.0;
 const H_CONSUMO: f32 = TITLE_H + 3.0 * ROW_H + 8.0 + 60.0 + 8.0 + 18.0 + 12.0;
 
 fn left_h() -> f32 {
-    H_ELEMENTOS + H_SELECTOR * 2.0 + CC_GAP * 2.0
+    H_ELEMENTOS + H_ISLA + H_SELECTOR + CC_GAP * 2.0
 }
 
 fn right_h() -> f32 {
@@ -169,6 +172,7 @@ impl Dock {
                 IslaMax::Rayita => 1,
                 IslaMax::Visible => 2,
             },
+            Seg::IslaForma => usize::from(self.cfg.isla_flotante),
             Seg::Tema => match self.cfg.tema {
                 Tema::Oscuro => 0,
                 Tema::Claro => 1,
@@ -205,7 +209,7 @@ impl Dock {
             }
             moving |= p.paso(dt) | l.paso(dt);
         }
-        for seg in [Seg::IslaMax, Seg::Tema, Seg::Refresco] {
+        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Refresco] {
             let target = self.seg_index(seg) as f32;
             let x = self.segs.entry(seg).or_insert(gfx::Muelle::apple(target, 0.5, 0.2, 0.002));
             x.o = target;
@@ -249,6 +253,10 @@ impl Dock {
             }
             Hit::Seg(Seg::IslaMax, n) => {
                 self.cfg.isla_max = [IslaMax::Esconder, IslaMax::Rayita, IslaMax::Visible][n.min(2)];
+                self.apply_settings();
+            }
+            Hit::Seg(Seg::IslaForma, n) => {
+                self.cfg.isla_flotante = n == 1;
                 self.apply_settings();
             }
             Hit::Seg(Seg::Tema, n) => {
@@ -325,13 +333,20 @@ impl Dock {
             cy += (H_ELEMENTOS) * s + gap;
 
             let isla_on = self.cfg.isla;
-            let rc = self.card(&rt, &brush, lx, cy, cw, H_SELECTOR, "Isla con una ventana maximizada", None);
+            let rc = self.card(&rt, &brush, lx, cy, cw, H_ISLA, "Dynamic Island", None);
+            // Forma: etiqueta a la izquierda y selector a la derecha.
+            let fy = rc.top + TITLE_H * s;
+            self.label(&rt, &brush, "Forma", D2D_RECT_F { left: rc.left + 14.0 * s, top: fy, right: rc.left + 120.0 * s, bottom: fy + SEG_H * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let formr = D2D_RECT_F { left: rc.right - 194.0 * s, top: fy, right: rc.right - 14.0 * s, bottom: fy + SEG_H * s };
+            self.segmented(&rt, &brush, formr, Seg::IslaForma, &["Integrada", "Flotante"], usize::from(self.cfg.isla_flotante), isla_on);
+            let my = fy + (SEG_H + 12.0) * s;
+            self.label(&rt, &brush, "Con una ventana maximizada", D2D_RECT_F { left: rc.left + 14.0 * s, top: my, right: rc.right - 14.0 * s, bottom: my + 18.0 * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             let sel = match self.cfg.isla_max {
                 IslaMax::Esconder => 0,
                 IslaMax::Rayita => 1,
                 IslaMax::Visible => 2,
             };
-            let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + TITLE_H * s, right: rc.right - 14.0 * s, bottom: rc.top + (TITLE_H + SEG_H) * s };
+            let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 18.0 * s, right: rc.right - 14.0 * s, bottom: my + (18.0 + SEG_H) * s };
             self.segmented(&rt, &brush, segr, Seg::IslaMax, &["Esconderse", "Rayita", "Siempre visible"], sel, isla_on);
             let desc = if !isla_on {
                 "Activa la Dynamic Island para elegir"
@@ -343,7 +358,7 @@ impl Dock {
                 }
             };
             self.small(&rt, &brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, muted);
-            cy += H_SELECTOR * s + gap;
+            cy += H_ISLA * s + gap;
 
             // La última tarjeta llega hasta abajo: las dos columnas acaban a la misma altura.
             let h_last = (bottom - cy) / s;

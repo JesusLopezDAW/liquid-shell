@@ -30,14 +30,15 @@ const CLASS: PCWSTR = w!("LiquidShellPreview");
 const TIMER_WATCH: usize = 1;
 
 // Medidas lógicas (rejilla de 4).
-const PAD: f32 = 8.0;
-const CARD_W: f32 = 216.0;
+const PAD: f32 = 10.0;
+const CARD_W: f32 = 220.0;
 const THUMB_H: f32 = 124.0;
 const CARD_PAD: f32 = 8.0;
-const TITLE_H: f32 = 28.0;
+const TITLE_H: f32 = 32.0;
 const CARD_H: f32 = CARD_PAD + THUMB_H + TITLE_H;
-const GAP: f32 = 4.0;
-const RADIUS: f32 = 18.0;
+const GAP: f32 = 8.0;
+const RADIUS: f32 = 20.0;
+const CARD_R: f32 = 14.0;
 
 struct Card {
     hwnd: HWND,
@@ -83,6 +84,20 @@ fn fit(src: SIZE, b: D2D_RECT_F) -> RECT {
     let l = b.left + (bw - w) / 2.0;
     let t = b.top + (bh - h) / 2.0;
     RECT { left: l.round() as i32, top: t.round() as i32, right: (l + w).round() as i32, bottom: (t + h).round() as i32 }
+}
+
+/// Quita el nombre de la app del final del título ("Nueva pestaña - Google Chrome"): ya se sabe
+/// de qué app son, y así cabe lo que importa.
+fn short_title(t: &str) -> String {
+    for sep in [" - ", " — ", " – "] {
+        if let Some(i) = t.rfind(sep) {
+            let head = t[..i].trim();
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    t.to_string()
 }
 
 fn release(st: &mut State) {
@@ -134,34 +149,35 @@ fn draw(st: &mut State) {
         let Ok(brush) = rt.CreateSolidColorBrush(&ink(1.0), None) else { return };
         for (i, c) in st.cards.iter().enumerate() {
             let cr = card_rect(i, s);
-            if st.hover == Some(i) {
-                brush.SetColor(&ink(0.12));
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: 12.0 * s, radiusY: 12.0 * s }, &brush);
-            }
+            let hover = st.hover == Some(i);
+            // Cada ventana es una tarjeta de cristal; la de debajo del ratón se ilumina.
+            brush.SetColor(&ink(if hover { 0.14 } else { 0.07 }));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: CARD_R * s, radiusY: CARD_R * s }, &brush);
+            brush.SetColor(&color(1.0, 1.0, 1.0, if hover { 0.30 } else { 0.12 }));
+            let edge = D2D_RECT_F { left: cr.left + 0.5, top: cr.top + 0.5, right: cr.right - 0.5, bottom: cr.bottom - 0.5 };
+            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: CARD_R * s, radiusY: CARD_R * s }, &brush, 1.0, None);
+            // Hueco de la miniatura (todas del mismo tamaño; la ventana se encaja dentro).
             let tb = thumb_box(i, s);
+            brush.SetColor(&ink(0.05));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tb, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
             if c.minimized || c.thumb == 0 {
-                // Sin miniatura (minimizada): un hueco con su rótulo.
-                brush.SetColor(&ink(0.06));
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tb, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
                 brush.SetColor(&ink(0.55));
                 if let Some(f) = st.text.format(11.5 * s, 500, DWRITE_TEXT_ALIGNMENT_CENTER) {
                     st.text.draw(&rt, &f, "Minimizada", tb, &brush);
                 }
             }
-            brush.SetColor(&ink(if st.hover == Some(i) { 1.0 } else { 0.85 }));
-            let tr = D2D_RECT_F { left: cr.left + 10.0 * s, top: tb.bottom + 4.0 * s, right: cr.right - 34.0 * s, bottom: cr.bottom - 2.0 * s };
+            brush.SetColor(&ink(if hover { 1.0 } else { 0.82 }));
+            let tr = D2D_RECT_F { left: cr.left + 12.0 * s, top: tb.bottom + 2.0 * s, right: cr.right - 36.0 * s, bottom: cr.bottom - 2.0 * s };
             if let Some(f) = st.text.line(12.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
                 st.text.draw(&rt, &f, &c.title, tr, &brush);
             }
-        }
-        // Botón de cerrar (×) de la tarjeta bajo el ratón, en la franja del título: las miniaturas
-        // de DWM se pintan encima del contenido de la ventana y lo taparían.
-        if let Some(i) = st.hover {
+            // × en todas las tarjetas (discreta; roja al pasar por encima).
             let r = title_close(i, s);
-            let c = Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
-            brush.SetColor(&if st.hover_close { gfx::hex(0xFF5F57, 1.0) } else { ink(0.16) });
-            rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush);
-            brush.SetColor(&if st.hover_close { color(1.0, 1.0, 1.0, 1.0) } else { ink(0.85) });
+            let cc = Vector2 { X: (r.left + r.right) / 2.0, Y: (r.top + r.bottom) / 2.0 };
+            let on_x = hover && st.hover_close;
+            brush.SetColor(&if on_x { gfx::hex(0xFF5F57, 1.0) } else { ink(if hover { 0.16 } else { 0.09 }) });
+            rt.FillEllipse(&D2D1_ELLIPSE { point: cc, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
+            brush.SetColor(&if on_x { color(1.0, 1.0, 1.0, 1.0) } else { ink(if hover { 0.9 } else { 0.6 }) });
             if let Some(f) = st.text.icons(8.0 * s) {
                 st.text.draw(&rt, &f, "\u{E711}", r, &brush);
             }
@@ -175,8 +191,8 @@ fn title_close(i: usize, s: f32) -> D2D_RECT_F {
     let cr = card_rect(i, s);
     let tb = thumb_box(i, s);
     let cy = (tb.bottom + cr.bottom) / 2.0 + 1.0 * s;
-    let r = 9.0 * s;
-    let cx = cr.right - 8.0 * s - r;
+    let r = 10.0 * s;
+    let cx = cr.right - 10.0 * s - r;
     D2D_RECT_F { left: cx - r, top: cy - r, right: cx + r, bottom: cy + r }
 }
 
@@ -363,7 +379,7 @@ pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_l
         for &h in wins.iter().take(max) {
             let minimized = unsafe { IsIconic(h).as_bool() };
             let thumb = if minimized { 0 } else { unsafe { DwmRegisterThumbnail(st.hwnd, h).unwrap_or(0) } };
-            let mut title = crate::apps::window_title(h);
+            let mut title = short_title(&crate::apps::window_title(h));
             if title.is_empty() {
                 title = "Ventana".into();
             }

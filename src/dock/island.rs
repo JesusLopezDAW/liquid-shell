@@ -55,6 +55,8 @@ const CLIP_MAX: usize = 8;
 /// Rayita (ancho, alto) y su separación del borde de arriba: una píldora suelta, bien redonda.
 const RAYA: (f32, f32) = (104.0, 10.0);
 const RAYA_GAP: f32 = 5.0;
+/// Separación de la isla flotante.
+const FLOAT_GAP: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
@@ -520,6 +522,7 @@ impl Dock {
     /// Tras cambiar la Configuración: isla activada o no y su forma con ventanas maximizadas.
     pub fn island_settings_changed(&mut self) {
         let (f, m) = self.island_ctx;
+        self.island.region = (-1, -1); // la forma (flotante o integrada) cambia la región
         // Un valor que island_context nunca da: así siempre recalcula el reposo.
         self.island.resting = Mode::Expanded;
         self.island_context(f, m);
@@ -803,9 +806,17 @@ impl Dock {
         let radius = if ph > 60.0 * s { 26.0 * s } else { ph / 2.0 };
         // Con "Rayita", la píldora pequeña flota separada del borde (`k` = 0) y, al crecer, sube y se
         // funde con él como un notch (`k` = 1).
-        let k = if self.cfg.isla_max == crate::config::IslaMax::Rayita { ((ph - RAYA.1 * s) / (18.0 * s)).clamp(0.0, 1.0) } else { 1.0 };
+        // Flotante (Configuración): siempre separada del borde y redonda.
+        let k = if self.cfg.isla_flotante {
+            0.0
+        } else if self.cfg.isla_max == crate::config::IslaMax::Rayita {
+            ((ph - RAYA.1 * s) / (18.0 * s)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let k = k * k * (3.0 - 2.0 * k);
-        let float_y = RAYA_GAP * s * (1.0 - k);
+        let gap_top = if self.cfg.isla_flotante { FLOAT_GAP } else { RAYA_GAP };
+        let float_y = gap_top * s * (1.0 - k);
         let _ = self.island.glass.set_capsule(left, float_y - radius * k, pw.round(), ph.round() + radius * k, radius);
         let rs = Self::shoulder_r(ph, s);
 
@@ -822,7 +833,7 @@ impl Dock {
                     // Rectángulo desde el borde de arriba: una región redondeada recortaría el
                     // borde suavizado de la composición y se vería pixelado.
                     let r = rs.ceil() as i32 + 1;
-                    let extra = (RAYA_GAP * s).ceil() as i32 + 2;
+                    let extra = (FLOAT_GAP * s).ceil() as i32 + 2;
                     windows::Win32::Graphics::Gdi::CreateRectRgn(l - r, 0, l + reg.0 + r, top as i32 + reg.1 + extra)
                 };
                 SetWindowRgn(self.island.hwnd, Some(rgn), false);
@@ -838,7 +849,7 @@ impl Dock {
             if k < 0.99 && ph >= 2.0 {
                 // Rayita suelta: un canto de luz tenue para que se vea sobre barras de título oscuras.
                 let pill = D2D_RECT_F { left: left + 0.5, top: float_y + 0.5, right: left + pw.round() - 0.5, bottom: float_y + ph - 0.5 };
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.28 * (1.0 - k)));
+                brush.SetColor(&color(1.0, 1.0, 1.0, (if ph > 20.0 * s { 0.16 } else { 0.28 }) * (1.0 - k)));
                 rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: pill, radiusX: radius, radiusY: radius }, &brush, 1.0, None);
             }
             if ph >= 2.0 && k > 0.01 {
@@ -855,7 +866,7 @@ impl Dock {
             let alpha = (1.0 - gap).clamp(0.0, 1.0);
             let alpha = alpha * alpha * (3.0 - 2.0 * alpha); // curva suave
             if alpha > 0.02 {
-                let area = D2D_RECT_F { left, top, right: left + pw, bottom: top + ph };
+                let area = D2D_RECT_F { left, top: top + float_y, right: left + pw, bottom: top + float_y + ph };
                 match self.island.mode {
                     Mode::Compact => self.island_compact_anim(&dc, &rt, &brush, area, alpha),
                     Mode::Alert => self.island_alert_view(&dc, &rt, &brush, area, alpha),
