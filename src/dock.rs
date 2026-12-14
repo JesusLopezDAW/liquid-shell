@@ -57,6 +57,8 @@ pub const TIMER_SYS: usize = 3;
 pub const TIMER_TIP: usize = 4;
 pub const TIMER_MEDIA: usize = 5;
 pub const TIMER_PANEL_ANIM: usize = 10;
+/// Comprobación agrupada de ventanas encima (ráfagas de eventos de juegos, parpadeos).
+pub const TIMER_OVERLAP: usize = 12;
 pub use ajustes::TIMER_METER;
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
@@ -219,6 +221,7 @@ pub struct Pantalla {
     slide: HashMap<String, f32>,
     island_ctx: (bool, bool),
     gen_visto: u64,
+    fs_visto: Option<Instant>,
 }
 
 /// Pantallas conectadas (zona entera), la principal primero.
@@ -268,6 +271,12 @@ pub struct Dock {
     repintar: bool,
     /// Pantallas conectadas (para la Configuración).
     n_monitores: usize,
+    /// Última vez que esta pantalla vio un juego a pantalla completa (para no parpadear).
+    fs_visto: Option<Instant>,
+    /// Respuesta de Windows sobre pantalla completa (se pregunta como mucho cada segundo).
+    fs_cache: (Instant, bool),
+    /// Hay una comprobación de ventanas programada (agrupa ráfagas de eventos).
+    pub overlap_pendiente: bool,
     pub own_pid: u32,
     pinned: Vec<Pinned>,
     windows: Vec<AppWindow>,
@@ -410,6 +419,9 @@ impl Dock {
             gen_visto: 0,
             repintar: false,
             n_monitores: 1,
+            fs_visto: None,
+            fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
+            overlap_pendiente: false,
             own_pid,
             pinned: crate::config::load_pins(),
             windows: Vec::new(),
@@ -522,6 +534,7 @@ impl Dock {
         swap(&mut self.slide, &mut p.slide);
         swap(&mut self.island_ctx, &mut p.island_ctx);
         swap(&mut self.gen_visto, &mut p.gen_visto);
+        swap(&mut self.fs_visto, &mut p.fs_visto);
     }
 
     /// Pone en uso la pantalla `j`.
@@ -622,6 +635,25 @@ impl Dock {
         self.update_overlap();
     }
 
+    /// Comprueba las ventanas dentro de `ms` (una sola vez aunque lleguen muchos eventos: los
+    /// juegos mandan ráfagas de cambios de posición y no hay que recalcularlo todo cada vez).
+    pub fn programar_overlap(&mut self, ms: u32) {
+        if !self.overlap_pendiente {
+            self.overlap_pendiente = true;
+            unsafe {
+                SetTimer(Some(self.main_hwnd), TIMER_OVERLAP, ms, None);
+            }
+        }
+    }
+
+    pub fn overlap_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.main_hwnd), TIMER_OVERLAP);
+        }
+        self.overlap_pendiente = false;
+        self.update_overlap();
+    }
+
     /// Copia nueva en el portapapeles (solo la escucha la isla principal): a todas las islas.
     pub fn portapapeles_todas(&mut self) {
         self.en_todas(|d| d.island_clipboard());
@@ -690,6 +722,7 @@ impl Dock {
                 slide: HashMap::new(),
                 island_ctx: (false, false),
                 gen_visto: u64::MAX,
+                fs_visto: None,
             }));
         }
         let n = self.pantallas.len();
@@ -1464,7 +1497,7 @@ impl Dock {
     /// verdad (Direct3D, lo dice Windows) y en "ventana sin bordes" (Fortnite y casi todos los
     /// juegos de ahora): una ventana que cubre el monitor entero sin ser una ventana maximizada
     /// normal. No hace falta que sea una de las apps del dock: muchos juegos no lo son.
-    fn pantalla_completa(&self, h: HWND) -> bool {
+    fn pantalla_completa(&mut self, h: HWND) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsZoomed};
         if h.is_invalid() {
             return false;
@@ -1479,7 +1512,12 @@ impl Dock {
             return false;
         }
         // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
-        let windows_dice = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map(|q| matches!(q.0, 2 | 3 | 4)).unwrap_or(false) };
+        // Preguntar a Windows cuesta algo: como mucho una vez por segundo.
+        if self.fs_cache.0.elapsed() > std::time::Duration::from_secs(1) {
+            let dice = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map(|q| matches!(q.0, 2 | 3 | 4)).unwrap_or(false) };
+            self.fs_cache = (Instant::now(), dice);
+        }
+        let windows_dice = self.fs_cache.1;
         let mon = self.mon;
         let mut r = RECT::default();
         let cubre = unsafe { GetWindowRect(h, &mut r).is_ok() } && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
@@ -1565,7 +1603,17 @@ impl Dock {
         let (_, _, r) = forma(active);
         let activa_app = tracked(active);
         // Juegos y vídeos a pantalla completa: la activa, si está en esta pantalla.
-        let fullscreen = self.en_mi_pantalla(active) && self.pantalla_completa(active);
+        let mut fullscreen = self.en_mi_pantalla(active) && self.pantalla_completa(active);
+        // Al salir de un juego (Alt+Tab, una app que se abre encima) el foco salta varias veces
+        // entre el juego y la app: se espera un momento antes de volver a enseñar nada.
+        if fullscreen {
+            self.fs_visto = Some(Instant::now());
+        } else if self.fs_visto.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1200)) {
+            fullscreen = true;
+            self.programar_overlap(400);
+        } else {
+            self.fs_visto = None;
+        }
         let f_isla = if isla_fg == active { fullscreen } else { f_isla };
         self.island_context(f_isla, m_isla);
         self.island_poll(cursor);

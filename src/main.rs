@@ -145,7 +145,8 @@ unsafe extern "system" fn win_event(
         EV_LOCATIONCHANGE => {
             with_dock(|d| {
                 if hwnd == d.foreground {
-                    d.update_overlap_todas();
+                    // Ráfagas (juegos, arrastrar ventanas): se agrupan en una comprobación.
+                    d.programar_overlap(50);
                 }
             });
         }
@@ -286,6 +287,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     dock::TIMER_EDGE => {
                         with_dock_en(hwnd, |d| d.update_overlap());
+                    }
+                    dock::TIMER_OVERLAP => {
+                        with_dock(|d| d.overlap_timer());
                     }
                     dock::TIMER_SYS => {
                         with_dock(|d| {
