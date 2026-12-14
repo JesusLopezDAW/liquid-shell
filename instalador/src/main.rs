@@ -279,6 +279,21 @@ struct Options {
     seelen: Option<bool>,
 }
 
+/// Diario de la última instalación en `%TEMP%\liquid-shell-instalacion.log`: si algo se corta a
+/// medias, se sabe en qué paso.
+/// Abierto por liquid-shell para actualizar: al acabar bien se cierra solo.
+static AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const TIMER_CERRAR: usize = 99;
+
+fn registro(t: &str) {
+    use std::io::Write;
+    let p = std::env::temp_dir().join("liquid-shell-instalacion.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{s} v{VERSION} {t}");
+    }
+}
+
 fn install(opts: Options, step: &dyn Fn(usize)) -> Result<(), String> {
     let dir = install_dir();
     step(0);
@@ -840,8 +855,13 @@ impl App {
             let post = |m: u32, wp: usize, lp: isize| unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as _)), m, WPARAM(wp), LPARAM(lp));
             };
-            let step = |i: usize| post(WM_STEP, i, 0);
+            let step = |i: usize| {
+                registro(&format!("paso {i}"));
+                post(WM_STEP, i, 0)
+            };
+            registro(if un { "desinstalar" } else { "instalar" });
             let r = if un { uninstall(&step) } else { install(opts, &step) };
+            registro(&format!("fin: {r:?}"));
             match r {
                 Ok(()) => post(WM_DONE, 0, 0),
                 Err(e) => {
@@ -992,6 +1012,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 });
                 let _ = SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
                 let _ = InvalidateRect(Some(hwnd), None, false);
+                if wp.0 == 0 && AUTO.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = SetTimer(Some(hwnd), TIMER_CERRAR, 1800, None);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_CERRAR => {
+                let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -1123,6 +1150,7 @@ fn main() -> windows::core::Result<()> {
         let _ = ERR.with(|e| e.borrow().len());
         let _ = ShowWindow(hwnd, SW_SHOW);
         if auto_update && !uninstall_mode && install_dir().join("liquid-shell.exe").exists() {
+            AUTO.store(true, std::sync::atomic::Ordering::Relaxed);
             with_app(|a| a.start_work());
         }
         let mut msg = MSG::default();
@@ -1133,6 +1161,9 @@ fn main() -> windows::core::Result<()> {
         with_app(|a| {
             let _ = &a.d2d;
         });
+        registro("ventana cerrada");
+        // Salir sin liberar Direct2D durante el cierre del proceso (fallaba con 0x87A).
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
     }
     Ok(())
 }

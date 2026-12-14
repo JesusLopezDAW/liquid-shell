@@ -136,7 +136,13 @@ fn abrir_instalador(dest: &std::path::Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let suelto = std::process::Command::new(dest).arg("--actualizar").creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS).spawn();
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = DETACHED_PROCESS;
+    // Un `cmd` suelto espera a que el instalador acabe y, pase lo que pase (si el instalador se
+    // cerrara a medias), vuelve a arrancar liquid-shell: `--asegurar` no hace nada si ya está.
+    let exe = std::env::current_exe().unwrap_or_default();
+    let orden = format!("start \"\" /wait \"{}\" --actualizar & \"{}\" --asegurar", dest.display(), exe.display());
+    let suelto = std::process::Command::new("cmd").arg("/c").raw_arg(&orden).creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW).spawn();
     if suelto.is_ok() {
         return true;
     }

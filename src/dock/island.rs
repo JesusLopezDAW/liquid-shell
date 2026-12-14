@@ -80,6 +80,8 @@ enum IHit {
     ClipItem(usize),
     ClipBack,
     ClipClear,
+    /// Botón "Actualizar" del aviso de versión nueva.
+    Actualizar,
 }
 
 /// Qué enseña la isla compacta (para animar el paso de uno a otro).
@@ -364,6 +366,7 @@ impl Dock {
                 Some(AlertKind::Copied(_)) => (300.0, 38.0),
                 Some(AlertKind::Privacy(..)) => (300.0, 38.0),
                 Some(AlertKind::Song) => (360.0, 64.0),
+                Some(AlertKind::Version(..)) => (400.0, 68.0),
                 _ => (340.0, 56.0),
             },
             Mode::Expanded => (EXP_W, EXP_H + self.activity_rows() as f32 * 24.0 + if self.activity_rows() > 0 { 8.0 } else { 0.0 }),
@@ -667,6 +670,11 @@ impl Dock {
                 (Mode::Expanded | Mode::Clipboard, Some(h)) => self.island_action(h),
                 (Mode::Expanded | Mode::Clipboard, None) => {}
                 // Aviso de versión nueva: abre Configuración, donde están las novedades y el botón.
+                (Mode::Alert, Some(IHit::Actualizar)) => {
+                    self.island.alert = None;
+                    self.island_rest();
+                    self.settings_action(super::Hit::Actualizar);
+                }
                 (Mode::Alert, _) if matches!(self.island.alert, Some(AlertKind::Version(..))) => {
                     self.island.alert = None;
                     self.island_rest();
@@ -685,7 +693,7 @@ impl Dock {
 
     /// Aviso de versión nueva (solo sale en la isla de los avisos).
     pub fn island_aviso_version(&mut self, version: &str, nota: &str) {
-        self.island_alert(AlertKind::Version(version.to_string(), one_line(nota)), 9000);
+        self.island_alert(AlertKind::Version(version.to_string(), one_line(nota)), 12000);
     }
 
     /// La isla está escondida y solo sale al llevar el ratón al borde de arriba (hay que vigilarlo).
@@ -761,6 +769,7 @@ impl Dock {
                     self.island_rest();
                 }
             }
+            IHit::Actualizar => return self.settings_action(super::Hit::Actualizar),
             IHit::Capture => {
                 self.island.hovering = false;
                 self.island_rest();
@@ -1168,11 +1177,25 @@ impl Dock {
                 self.i_text(rt, brush, &sub, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Version(v, nota) => {
-                unsafe { brush.SetColor(&hex(0x0A84FF, alpha)) };
-                self.glyph(rt, brush, '\u{E896}', icon_box(28.0 * s), 18.0 * s);
-                let head = format!("liquid-shell {v} disponible");
-                self.i_text(rt, brush, &head, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-                self.i_text(rt, brush, &nota, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+                // Losa azul con la flecha (como el botón del dock), título, novedad y botón.
+                let r = icon_box(40.0 * s);
+                unsafe {
+                    brush.SetColor(&hex(0x0A84FF, alpha));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 11.0 * s, radiusY: 11.0 * s }, brush);
+                    brush.SetColor(&color(1.0, 1.0, 1.0, alpha));
+                }
+                self.glyph(rt, brush, '\u{E896}', r, 18.0 * s);
+                let btn = D2D_RECT_F { left: a.right - 108.0 * s, top: cy - 15.0 * s, right: a.right - 14.0 * s, bottom: cy + 15.0 * s };
+                self.island.hits.push((btn, IHit::Actualizar));
+                let hover = self.island.hover_hit == Some(IHit::Actualizar);
+                unsafe {
+                    brush.SetColor(&hex(0x0A84FF, if hover { 1.0 } else { 0.85 } * alpha));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: btn, radiusX: 15.0 * s, radiusY: 15.0 * s }, brush);
+                }
+                self.i_text(rt, brush, "Actualizar", btn, 12.5, 700, DWRITE_TEXT_ALIGNMENT_CENTER, color(1.0, 1.0, 1.0, alpha));
+                let tx = r.right + 12.0 * s;
+                self.i_text(rt, brush, &format!("liquid-shell {v}"), D2D_RECT_F { left: tx, top: cy - 19.0 * s, right: btn.left - 10.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &nota, D2D_RECT_F { left: tx, top: cy, right: btn.left - 10.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Claude(p) => {
                 let c = level_color(p as f32);

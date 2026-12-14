@@ -2185,26 +2185,30 @@ impl Dock {
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, inner, w, self.ram.pct, track, fill(self.ram.pct));
     }
 
-    /// Botón de actualizar: círculo azul con la flecha de descarga (rojo si falló, tenue mientras
-    /// descarga).
+    /// Botón de actualizar: una losa de cristal como la de la bandeja, con la flecha de descarga
+    /// en azul y un punto que avisa de "nuevo" (rojo con un aviso si falló, tenue mientras descarga).
     fn draw_actualizar(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         use crate::actualizar::Estado;
         let s = self.scale_dpi * k;
         let (c, a, g) = match &self.act {
-            Estado::Error(_) => (0xFF453A, 1.0, '\u{E72C}'),
+            Estado::Error(_) => (0xFF453A, 1.0, '\u{E7BA}'),
             Estado::Descargando(_) => (0x0A84FF, 0.45, '\u{E896}'),
             _ => (0x0A84FF, 1.0, '\u{E896}'),
         };
-        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        let rad = 14.0 * s;
         unsafe {
+            brush.SetColor(&ink(0.12));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
             brush.SetColor(&hex(c, a));
-            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rad, radiusY: rad }, brush);
-            brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
         }
-        self.glyph(rt, brush, g, D2D_RECT_F { left: cx - rad, top: cy - rad, right: cx + rad, bottom: cy + rad }, 14.0 * s);
+        self.glyph(rt, brush, g, r, 15.0 * s);
+        if !matches!(self.act, Estado::Descargando(_)) {
+            let p = Vector2 { X: r.right - 4.0 * s, Y: r.top + 4.0 * s };
+            unsafe {
+                brush.SetColor(&hex(c, 1.0));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 3.5 * s, radiusY: 3.5 * s }, brush);
+            }
+        }
     }
-
     fn draw_clock(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         let s = self.scale_dpi * k;
         let h = r.bottom - r.top;

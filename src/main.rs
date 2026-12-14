@@ -418,6 +418,10 @@ fn main() -> windows::core::Result<()> {
         let _mutex = CreateMutexW(None, true, w!("Local\\LiquidShell"))?;
         let already = GetLastError() == ERROR_ALREADY_EXISTS;
         let settings = args.iter().any(|a| a == "--ajustes");
+        // `--asegurar` (tras una actualización): arrancar solo si no está ya en marcha.
+        if already && args.iter().any(|a| a == "--asegurar") {
+            return Ok(());
+        }
         if args.iter().any(|a| a == "--quit") || already {
             if let Ok(h) = FindWindowW(CLASS, None) {
                 let msg = if settings && already { WM_OPEN_SETTINGS } else { WM_CLOSE };
@@ -517,6 +521,11 @@ fn main() -> windows::core::Result<()> {
         }
         taskbar::restore();
         let _ = taskbar::is_hidden_by_us();
+        // Salir sin esperar a que Windows libere en su orden los objetos de composición y Direct2D
+        // del dock: al hacerlo durante el cierre del proceso fallaba (APPCRASH 0x87A en KERNELBASE)
+        // y Windows lo apuntaba como cierre inesperado. La barra ya está devuelta y no queda nada
+        // que guardar.
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
     }
     Ok(())
 }
