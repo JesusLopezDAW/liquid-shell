@@ -131,11 +131,32 @@ pub struct Ajustes {
     pub lupa: bool,
     /// Cada cuántos segundos se leen CPU y RAM.
     pub refresco: u32,
+    /// En qué pantalla salen el dock y la Dynamic Island: 0 = en todas, 1 = la principal,
+    /// 2, 3... = las demás en el orden de Windows.
+    pub dock_pantalla: u8,
+    pub isla_pantalla: u8,
 }
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2 }
+        Self { isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+    }
+}
+
+/// `todas`, `principal` o el número de pantalla.
+fn pantalla(v: &str) -> u8 {
+    match v {
+        "todas" => 0,
+        "principal" => 1,
+        n => n.parse().unwrap_or(0),
+    }
+}
+
+fn pantalla_txt(n: u8) -> String {
+    match n {
+        0 => "todas".into(),
+        1 => "principal".into(),
+        n => n.to_string(),
     }
 }
 
@@ -172,6 +193,8 @@ pub fn load_ajustes() -> Ajustes {
                     _ => Tema::Oscuro,
                 }
             }
+            "dock_pantallas" => a.dock_pantalla = pantalla(v),
+            "isla_pantallas" => a.isla_pantalla = pantalla(v),
             "refresco" => a.refresco = v.parse().ok().filter(|n| [2, 5, 10].contains(n)).unwrap_or(2),
             _ => {}
         }
@@ -182,7 +205,7 @@ pub fn load_ajustes() -> Ajustes {
 pub fn save_ajustes(a: &Ajustes) {
     let b = |x: bool| if x { "si" } else { "no" };
     let text = format!(
-        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\n",
+        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),
@@ -200,7 +223,9 @@ pub fn save_ajustes(a: &Ajustes) {
         },
         b(a.animaciones),
         b(a.lupa),
-        a.refresco
+        a.refresco,
+        pantalla_txt(a.dock_pantalla),
+        pantalla_txt(a.isla_pantalla)
     );
     let p = ajustes_path();
     let _ = std::fs::create_dir_all(dir());

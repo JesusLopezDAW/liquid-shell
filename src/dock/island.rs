@@ -205,7 +205,9 @@ impl Island {
         ((WIN_W * s).round() as i32, (WIN_H * s).round() as i32) != self.win_size
     }
 
-    pub fn new(comp: &Comp, owner: HWND) -> windows::core::Result<Self> {
+    /// `portapapeles`: solo la isla de la pantalla principal escucha el portapapeles; el dock
+    /// reparte cada copia a las demás.
+    pub fn new(comp: &Comp, owner: HWND, portapapeles: bool) -> windows::core::Result<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
             let wc = WNDCLASSEXW {
@@ -234,7 +236,9 @@ impl Island {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, owner.0 as isize);
             // Opaca: un notch de verdad es negro; así los "hombros" casan exactamente.
             let glass = GlassWindow::new(comp, hwnd, Color { A: 255, R: 10, G: 10, B: 12 })?;
-            let _ = AddClipboardFormatListener(hwnd);
+            if portapapeles {
+                let _ = AddClipboardFormatListener(hwnd);
+            }
             Ok(Self {
                 hwnd,
                 glass,
@@ -509,7 +513,7 @@ impl Dock {
     /// Lo que se ve sin ratón ni avisos, según la ventana de delante.
     pub fn island_context(&mut self, fullscreen: bool, maximized: bool) {
         self.island_ctx = (fullscreen, maximized);
-        let rest = if fullscreen || !self.cfg.isla {
+        let rest = if fullscreen || !self.cfg.isla || !self.con_isla {
             Mode::Hidden
         } else if maximized && self.cfg.isla_max != crate::config::IslaMax::Visible {
             Mode::Mini
@@ -531,7 +535,7 @@ impl Dock {
         // Un valor que island_context nunca da: así siempre recalcula el reposo.
         self.island.resting = Mode::Expanded;
         self.island_context(f, m);
-        if !self.cfg.isla {
+        if !self.cfg.isla || !self.con_isla {
             self.island.alert = None;
             self.island.hovering = false;
             self.island_set_mode(Mode::Hidden);
@@ -545,7 +549,7 @@ impl Dock {
     }
 
     fn island_alert(&mut self, kind: AlertKind, ms: u32) {
-        if !self.cfg.isla {
+        if !self.cfg.isla || !self.con_isla {
             return;
         }
         if matches!(self.island.mode, Mode::Expanded | Mode::Clipboard | Mode::Hidden) {
@@ -723,10 +727,13 @@ impl Dock {
             }
             IHit::ClipItem(i) => {
                 if let Some(t) = self.island.clips.get(i).cloned() {
-                    self.island.ignore_clip = true;
+                    // Todas las islas suben el texto al principio y no avisan de esta copia.
+                    self.en_todas(|d| {
+                        d.island.ignore_clip = true;
+                        d.island.clips.retain(|c| *c != t);
+                        d.island.clips.insert(0, t.clone());
+                    });
                     write_clipboard(self.island.hwnd, &t);
-                    self.island.clips.remove(i);
-                    self.island.clips.insert(0, t);
                     self.island.hovering = false;
                     self.island_rest();
                 }

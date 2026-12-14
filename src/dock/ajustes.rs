@@ -38,6 +38,9 @@ pub enum Seg {
     IslaForma,
     Tema,
     Refresco,
+    /// En qué pantalla sale el dock / la isla (0 = todas).
+    DockPant,
+    IslaPant,
 }
 
 // Medidas (lógicas, rejilla de 4).
@@ -63,8 +66,11 @@ fn left_h(_n: usize) -> f32 {
     H_ELEMENTOS + H_ISLA + H_SELECTOR + CC_GAP * 2.0
 }
 
+/// Tarjeta de pantallas: dock e isla, cada uno con su selector, y una explicación.
+const H_PANTALLAS: f32 = TITLE_H + SEG_H + 10.0 + SEG_H + 8.0 + 18.0 + 12.0;
+
 fn right_h(n: usize) -> f32 {
-    h_cuentas(n) + H_CONSUMO + CC_GAP
+    h_cuentas(n) + H_PANTALLAS + H_CONSUMO + CC_GAP * 2.0
 }
 
 pub fn settings_h(n: usize) -> f32 {
@@ -105,10 +111,13 @@ impl Dock {
         self.theme_applied = true;
         gfx::set_light(light);
         self.glass.apply_theme();
+        for p in self.pantallas.iter().flatten() {
+            p.glass.apply_theme();
+        }
         self.panel.glass.apply_theme();
         self.tip.glass.apply_theme();
         crate::menu::apply_theme();
-        self.invalidate();
+        self.invalidate_todas();
         if self.panel.visible() {
             self.draw_panel();
         }
@@ -126,10 +135,12 @@ impl Dock {
             self.activity = self.activity_shared.lock().map(|g| g.clone()).unwrap_or_default();
         }
         unsafe {
-            SetTimer(Some(self.hwnd), super::TIMER_SYS, self.cfg.refresco * 1000, None);
+            SetTimer(Some(self.main_hwnd), super::TIMER_SYS, self.cfg.refresco * 1000, None);
         }
         self.rebuild_items();
-        self.island_settings_changed();
+        // Pantallas: crea o quita docks e islas y aplica la isla a todas.
+        self.rehacer_pantallas();
+        self.usar_panel();
         self.apply_theme();
     }
 
@@ -191,6 +202,8 @@ impl Dock {
                 10 => 2,
                 _ => 0,
             },
+            Seg::DockPant => (self.cfg.dock_pantalla as usize).min(self.n_monitores),
+            Seg::IslaPant => (self.cfg.isla_pantalla as usize).min(self.n_monitores),
         }
     }
 
@@ -219,7 +232,7 @@ impl Dock {
             }
             moving |= p.paso(dt) | l.paso(dt);
         }
-        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Refresco] {
+        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Refresco, Seg::DockPant, Seg::IslaPant] {
             let target = self.seg_index(seg) as f32;
             let x = self.segs.entry(seg).or_insert(gfx::Muelle::apple(target, 0.5, 0.2, 0.002));
             x.o = target;
@@ -286,6 +299,14 @@ impl Dock {
                 self.cfg.refresco = [2, 5, 10][n.min(2)];
                 self.apply_settings();
             }
+            Hit::Seg(Seg::DockPant, n) => {
+                self.cfg.dock_pantalla = n.min(255) as u8;
+                self.apply_settings();
+            }
+            Hit::Seg(Seg::IslaPant, n) => {
+                self.cfg.isla_pantalla = n.min(255) as u8;
+                self.apply_settings();
+            }
             Hit::AcctColor(i) => {
                 // Cada clic en el círculo pasa al siguiente color de la paleta.
                 if let Some(c) = self.cuentas.get_mut(i) {
@@ -294,7 +315,7 @@ impl Dock {
                     c.color = p[k];
                 }
                 crate::cuentas::guardar(&self.cuentas);
-                self.invalidate();
+                self.invalidate_todas();
             }
             Hit::AddClaude | Hit::AddCodex => {
                 self.panel.hide();
@@ -423,6 +444,8 @@ impl Dock {
             let mut cy = y;
             self.draw_account(&rt, &brush, rx, cy, cw);
             cy += h_cuentas(self.cuentas.len()) * s + gap;
+            self.draw_pantallas(&rt, &brush, rx, cy, cw);
+            cy += H_PANTALLAS * s + gap;
             let h_last = (bottom - cy) / s;
             let rc = self.card(&rt, &brush, rx, cy, cw, h_last, "Consumo", None);
             let rows = [
@@ -473,6 +496,32 @@ impl Dock {
             self.small(&rt, &brush, &foot, D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 68.0 * s, right: rc.right - 14.0 * s, bottom: my + 86.0 * s }, muted);
         }
         let _ = self.panel.glass.end();
+    }
+
+    /// Pantallas: dónde salen el dock y la isla (todas, la principal o una en concreto).
+    fn draw_pantallas(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let s = self.scale_dpi;
+        let n = self.n_monitores;
+        let chip = if n == 1 { "1 pantalla".to_string() } else { format!("{n} pantallas") };
+        let gris = if gfx::is_light() { 0x6E6E73 } else { 0xAEAEB2 };
+        let rc = self.card(rt, brush, x, y, w, H_PANTALLAS, "Pantallas", Some((&chip, gris)));
+        let mut nombres: Vec<String> = vec!["Todas".into(), "Principal".into()];
+        nombres.extend((2..=n).map(|i| format!("Pantalla {i}")));
+        let labels: Vec<&str> = nombres.iter().map(String::as_str).collect();
+        let varias = n > 1;
+        let fg = ink(if varias { 1.0 } else { 0.4 });
+        let mut ty = rc.top + TITLE_H * s;
+        for (name, seg, on) in [("Dock", Seg::DockPant, true), ("Isla", Seg::IslaPant, self.cfg.isla)] {
+            let lr = D2D_RECT_F { left: rc.left + 14.0 * s, top: ty, right: rc.left + 70.0 * s, bottom: ty + SEG_H * s };
+            self.label(rt, brush, name, lr, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+            let sr = D2D_RECT_F { left: rc.left + 70.0 * s, top: ty, right: rc.right - 14.0 * s, bottom: ty + SEG_H * s };
+            let sel = self.seg_index(seg);
+            self.segmented(rt, brush, sr, seg, &labels, sel, varias && on);
+            ty += (SEG_H + 10.0) * s;
+        }
+        let desc = if varias { "Si el dock se esconde en una, se esconde en todas" } else { "Conecta otra pantalla para elegir dónde salen" };
+        let dr = D2D_RECT_F { left: rc.left + 14.0 * s, top: ty - 2.0 * s, right: rc.right - 14.0 * s, bottom: ty + 16.0 * s };
+        self.small(rt, brush, desc, dr, ink(0.58));
     }
 
     /// Tarjeta con título; devuelve su rectángulo. `chip`: texto y color a la derecha del título.

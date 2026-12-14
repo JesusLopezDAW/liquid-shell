@@ -45,13 +45,40 @@ use dock::Dock;
 
 thread_local! {
     static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) };
-    static TRACKING: RefCell<bool> = const { RefCell::new(false) };
+    /// Ventanas del dock a las que ya se pidió WM_MOUSELEAVE (una por pantalla).
+    static TRACKING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
 }
 
 static mut WM_TASKBAR_CREATED: u32 = 0;
 static mut KEEP_TASKBAR: bool = false;
+/// Ventana del dock de la pantalla principal (las de las demás pantallas no cierran el programa).
+static mut MAIN: isize = 0;
 
 const CLASS: PCWSTR = w!("LiquidShellDock");
+/// Docks de las demás pantallas: otra clase para que `FindWindowW(CLASS)` dé siempre la principal.
+const CLASS_PANTALLA: PCWSTR = w!("LiquidShellDockPantalla");
+
+/// Crea la ventana del dock de otra pantalla, ya colocada en ella (así nace con su escala).
+pub fn ventana_pantalla(x: i32, y: i32) -> Option<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None).ok()?;
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+            CLASS_PANTALLA,
+            w!("liquid-shell"),
+            WS_POPUP,
+            x,
+            y,
+            100,
+            60,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .ok()
+    }
+}
 /// Abre la Configuración (lo manda `liquid-shell --ajustes` a la instancia abierta).
 const WM_OPEN_SETTINGS: u32 = 0x8000 + 9;
 
@@ -68,8 +95,22 @@ const EV_NAMECHANGE: u32 = 0x800C;
 const EV_CLOAKED: u32 = 0x8017;
 const EV_UNCLOAKED: u32 = 0x8018;
 
+/// Algo común a todas las pantallas; al acabar, las demás se ponen al día.
 fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
-    DOCK.with(|d| d.try_borrow_mut().ok().and_then(|mut d| d.as_mut().map(f)))
+    DOCK.with(|d| {
+        d.try_borrow_mut().ok().and_then(|mut d| {
+            d.as_mut().map(|d| {
+                let r = f(d);
+                d.sincronizar();
+                r
+            })
+        })
+    })
+}
+
+/// Algo de la pantalla dueña de `hwnd` (su dock o su isla).
+fn with_dock_en<R>(hwnd: HWND, f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
+    with_dock(|d| d.usar_ventana(hwnd).then(|| f(d))).flatten()
 }
 
 fn hi(l: LPARAM) -> i32 {
@@ -98,13 +139,13 @@ unsafe extern "system" fn win_event(
                 if event != EV_FOREGROUND {
                     d.window_changed(hwnd, true);
                 }
-                d.update_overlap();
+                d.update_overlap_todas();
             });
         }
         EV_LOCATIONCHANGE => {
             with_dock(|d| {
                 if hwnd == d.foreground {
-                    d.update_overlap();
+                    d.update_overlap_todas();
                 }
             });
         }
@@ -117,7 +158,7 @@ unsafe extern "system" fn win_event(
         EV_DESTROY | EV_HIDE | EV_CLOAKED => {
             with_dock(|d| {
                 d.window_changed(hwnd, event != EV_DESTROY);
-                d.update_overlap();
+                d.update_overlap_todas();
             });
         }
         _ => {}
@@ -132,9 +173,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
+        let main = HWND(MAIN as _);
         match msg {
             WM_PAINT => {
-                if with_dock(|d| d.paint()).is_none() {
+                if with_dock_en(hwnd, |d| d.paint()).is_none() {
                     let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
                     windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
                     let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
@@ -142,42 +184,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            // Datos comunes (llegan a la ventana principal): una vez para todas las pantallas.
             claude::WM_CLAUDE => {
-                with_dock(|d| d.claude_updated());
+                with_dock(|d| d.claude_updated_todas());
                 LRESULT(0)
             }
             media::WM_MEDIA => {
-                with_dock(|d| d.media_updated());
+                with_dock(|d| d.media_updated_todas());
                 LRESULT(0)
             }
             activity::WM_ACTIVITY => {
-                with_dock(|d| d.activity_changed());
+                with_dock(|d| d.activity_changed_todas());
                 LRESULT(0)
             }
             control::WM_CONTROL => {
-                with_dock(|d| d.control_updated());
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.control_updated()
+                });
                 LRESULT(0)
             }
             tray::WM_TRAY => {
-                with_dock(|d| d.tray_updated());
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.tray_updated()
+                });
                 LRESULT(0)
             }
+            // El panel y el menú son uno solo: sus clics van a la pantalla donde se abrieron.
             panel::WM_PANEL_MOUSE => {
-                with_dock(|d| d.panel_mouse(wp.0 as u32, lo(lp), hi(lp)));
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.panel_mouse(wp.0 as u32, lo(lp), hi(lp))
+                });
                 LRESULT(0)
             }
             dock::WM_ISLAND => {
-                with_dock(|d| d.island_mouse(wp.0 as u32, lp));
+                if wp.0 == 0x031D {
+                    // WM_CLIPBOARDUPDATE: lo escucha la isla principal y se reparte.
+                    with_dock(|d| d.portapapeles_todas());
+                } else {
+                    with_dock_en(hwnd, |d| d.island_mouse(wp.0 as u32, lp));
+                }
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
-                with_dock(|d| d.capture_lost());
+                with_dock_en(hwnd, |d| d.capture_lost());
                 LRESULT(0)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
                 TRACKING.with(|t| {
-                    if !*t.borrow() {
+                    if !t.borrow().contains(&(hwnd.0 as isize)) {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                             dwFlags: TME_LEAVE,
@@ -185,87 +243,102 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             dwHoverTime: 0,
                         };
                         let _ = TrackMouseEvent(&mut tme);
-                        *t.borrow_mut() = true;
+                        t.borrow_mut().push(hwnd.0 as isize);
                     }
                 });
-                with_dock(|d| d.mouse_move(lo(lp), hi(lp), wp.0 & 0x0001 != 0));
+                with_dock_en(hwnd, |d| d.mouse_move(lo(lp), hi(lp), wp.0 & 0x0001 != 0));
                 LRESULT(0)
             }
             0x02A3 /* WM_MOUSELEAVE */ => {
-                TRACKING.with(|t| *t.borrow_mut() = false);
-                with_dock(|d| {
+                TRACKING.with(|t| t.borrow_mut().retain(|h| *h != hwnd.0 as isize));
+                with_dock_en(hwnd, |d| {
                     d.mouse_leave();
                     d.update_overlap();
                 });
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
-                with_dock(|d| d.mouse_down(lo(lp)));
+                with_dock_en(hwnd, |d| d.mouse_down(lo(lp)));
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                with_dock(|d| d.mouse_up(lo(lp)));
+                with_dock_en(hwnd, |d| d.mouse_up(lo(lp)));
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                with_dock(|d| d.context_menu(lo(lp)));
+                with_dock_en(hwnd, |d| d.context_menu(lo(lp)));
                 LRESULT(0)
             }
             menu::WM_MENU_CMD => {
-                if with_dock(|d| d.menu_command(wp.0)) == Some(true) {
-                    let _ = DestroyWindow(hwnd);
+                let salir = with_dock(|d| {
+                    d.usar_menu();
+                    d.menu_command(wp.0)
+                });
+                if salir == Some(true) {
+                    let _ = DestroyWindow(main);
                 }
                 LRESULT(0)
             }
             WM_TIMER => {
                 match wp.0 {
                     dock::TIMER_ANIM => {
-                        with_dock(|d| d.tick());
+                        with_dock_en(hwnd, |d| d.tick());
                     }
                     dock::TIMER_EDGE => {
-                        with_dock(|d| d.update_overlap());
+                        with_dock_en(hwnd, |d| d.update_overlap());
                     }
                     dock::TIMER_SYS => {
-                        with_dock(|d| d.sys_tick());
+                        with_dock(|d| {
+                            d.usar_panel();
+                            d.sys_tick()
+                        });
                     }
                     dock::TIMER_TIP => {
-                        with_dock(|d| d.show_tip());
+                        with_dock_en(hwnd, |d| d.show_tip());
                     }
                     dock::TIMER_ISLAND_ANIM => {
-                        with_dock(|d| d.island_anim());
+                        with_dock_en(hwnd, |d| d.island_anim());
                     }
                     dock::TIMER_ISLAND_HOVER => {
-                        with_dock(|d| d.island_hover_timer());
+                        with_dock_en(hwnd, |d| d.island_hover_timer());
                     }
                     dock::TIMER_ISLAND_TICK => {
-                        with_dock(|d| d.island_tick());
+                        with_dock_en(hwnd, |d| d.island_tick());
                     }
                     dock::TIMER_ISLAND_ALERT => {
-                        with_dock(|d| d.island_alert_done());
+                        with_dock_en(hwnd, |d| d.island_alert_done());
                     }
+                    // Temporizadores del panel: en la pantalla donde está abierto.
                     dock::TIMER_PANEL_ANIM => {
-                        with_dock(|d| d.panel_anim_tick());
+                        with_dock_en(hwnd, |d| d.panel_anim_tick());
                     }
                     dock::TIMER_METER => {
-                        with_dock(|d| d.meter_tick());
+                        with_dock_en(hwnd, |d| d.meter_tick());
                     }
                     dock::TIMER_MEDIA => {
-                        with_dock(|d| d.media_tick());
+                        with_dock_en(hwnd, |d| d.media_tick());
                     }
                     _ => {}
                 }
                 LRESULT(0)
             }
             WM_OPEN_SETTINGS => {
-                with_dock(|d| d.open_settings(usize::MAX));
+                with_dock(|d| {
+                    d.usar(0);
+                    d.open_settings(usize::MAX)
+                });
                 LRESULT(0)
             }
+            // Pantallas conectadas o quitadas, cambio de escala o de ajustes de Windows.
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                if msg != WM_DPICHANGED && hwnd != main {
+                    return LRESULT(0); // llega a cada ventana; con la principal basta
+                }
                 if !KEEP_TASKBAR {
                     taskbar::hide();
                 }
                 with_dock(|d| {
-                    d.layout();
+                    d.rehacer_pantallas();
                     d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
                 });
                 LRESULT(0)
@@ -275,12 +348,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_CLOSE => {
-                let _ = DestroyWindow(hwnd);
+                let _ = DestroyWindow(main);
                 LRESULT(0)
             }
             WM_DESTROY => {
-                taskbar::restore();
-                PostQuitMessage(0);
+                if hwnd == main {
+                    taskbar::restore();
+                    PostQuitMessage(0);
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -359,6 +434,7 @@ fn main() -> windows::core::Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        RegisterClassExW(&WNDCLASSEXW { lpszClassName: CLASS_PANTALLA, ..wc });
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
@@ -374,6 +450,7 @@ fn main() -> windows::core::Result<()> {
             None,
         )?;
 
+        MAIN = hwnd.0 as isize;
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
         // Si liquid-shell corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
@@ -393,7 +470,8 @@ fn main() -> windows::core::Result<()> {
         DOCK.with(|d| *d.borrow_mut() = Some(dock));
         with_dock(|d| {
             d.layout();
-            d.update_overlap();
+            // Un dock y una isla más por cada pantalla (según Configuración › Pantallas).
+            d.rehacer_pantallas();
         });
 
         if !KEEP_TASKBAR {

@@ -192,8 +192,82 @@ struct Frame {
     cap_w: f32,
 }
 
+/// Lo propio de cada pantalla: su ventana del dock, su isla y el estado de ratón y animación.
+///
+/// El `Dock` guarda en sus campos la pantalla "en uso" y las demás aquí; `usar` las intercambia.
+/// Así todo el código del dock sigue hablando de `self.hwnd`, `self.island`... y los datos
+/// (apps, Claude, música, paneles) existen una sola vez para todas las pantallas.
+pub struct Pantalla {
+    hwnd: HWND,
+    glass: GlassWindow,
+    island: island::Island,
+    mon: RECT,
+    con_dock: bool,
+    con_isla: bool,
+    cursor_x: f32,
+    inside: bool,
+    mag: f32,
+    full_region: bool,
+    hidden: bool,
+    visible_frac: f32,
+    last_tick: Instant,
+    scale_dpi: f32,
+    win_size: (i32, i32),
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    drag: Option<Drag>,
+    slide: HashMap<String, f32>,
+    island_ctx: (bool, bool),
+    gen_visto: u64,
+}
+
+/// Pantallas conectadas (zona entera), la principal primero.
+fn monitores() -> Vec<RECT> {
+    use windows::Win32::Foundation::{LPARAM, TRUE};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::core::BOOL;
+    unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        unsafe {
+            let v = &mut *(lp.0 as *mut Vec<RECT>);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(m, &mut mi).as_bool() {
+                // MONITORINFOF_PRIMARY = 1
+                if mi.dwFlags & 1 != 0 { v.insert(0, mi.rcMonitor) } else { v.push(mi.rcMonitor) }
+            }
+        }
+        TRUE
+    }
+    let mut v: Vec<RECT> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    if v.is_empty() {
+        v.push(RECT { left: 0, top: 0, right: 1920, bottom: 1080 });
+    }
+    v
+}
+
 pub struct Dock {
     pub hwnd: HWND,
+    /// Ventana del dock de la pantalla principal: dueña de paneles, menús y temporizadores comunes.
+    main_hwnd: HWND,
+    mon: RECT,
+    /// Esta pantalla enseña el dock / la isla (Configuración › Pantallas).
+    con_dock: bool,
+    con_isla: bool,
+    /// Pantallas: la que está en uso vive en los campos del dock (su hueco es `None`).
+    pantallas: Vec<Option<Pantalla>>,
+    cur: usize,
+    /// Pantalla donde se abrió el panel y el menú (sus clics y temporizadores van a ella).
+    panel_pant: usize,
+    menu_pant: usize,
+    /// Cambia cada vez que se rehacen los elementos; cada pantalla recoloca su dock al verlo.
+    items_gen: u64,
+    gen_visto: u64,
+    /// Algo común cambió (datos, tema, orden): repintar también las demás pantallas.
+    repintar: bool,
+    /// Pantallas conectadas (para la Configuración).
+    n_monitores: usize,
     pub own_pid: u32,
     pinned: Vec<Pinned>,
     windows: Vec<AppWindow>,
@@ -315,9 +389,27 @@ impl Dock {
         let mut cpu = Cpu::default();
         cpu.sample();
         let comp_ref = &comp;
-        let island_init = island::Island::new(comp_ref, hwnd)?;
+        let island_init = island::Island::new(comp_ref, hwnd, true)?;
+        let mon = unsafe {
+            let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(m, &mut mi);
+            mi.rcMonitor
+        };
         let mut dock = Self {
             hwnd,
+            main_hwnd: hwnd,
+            mon,
+            con_dock: true,
+            con_isla: true,
+            pantallas: vec![None],
+            cur: 0,
+            panel_pant: 0,
+            menu_pant: 0,
+            items_gen: 0,
+            gen_visto: 0,
+            repintar: false,
+            n_monitores: 1,
             own_pid,
             pinned: crate::config::load_pins(),
             windows: Vec::new(),
@@ -403,6 +495,225 @@ impl Dock {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Varias pantallas
+    // -----------------------------------------------------------------------------------------
+
+    /// Intercambia lo propio de la pantalla en uso con `p`.
+    fn cambiar(&mut self, p: &mut Pantalla) {
+        use std::mem::swap;
+        swap(&mut self.hwnd, &mut p.hwnd);
+        swap(&mut self.glass, &mut p.glass);
+        swap(&mut self.island, &mut p.island);
+        swap(&mut self.mon, &mut p.mon);
+        swap(&mut self.con_dock, &mut p.con_dock);
+        swap(&mut self.con_isla, &mut p.con_isla);
+        swap(&mut self.cursor_x, &mut p.cursor_x);
+        swap(&mut self.inside, &mut p.inside);
+        swap(&mut self.mag, &mut p.mag);
+        swap(&mut self.full_region, &mut p.full_region);
+        swap(&mut self.hidden, &mut p.hidden);
+        swap(&mut self.visible_frac, &mut p.visible_frac);
+        swap(&mut self.last_tick, &mut p.last_tick);
+        swap(&mut self.scale_dpi, &mut p.scale_dpi);
+        swap(&mut self.win_size, &mut p.win_size);
+        swap(&mut self.hover, &mut p.hover);
+        swap(&mut self.pressed, &mut p.pressed);
+        swap(&mut self.drag, &mut p.drag);
+        swap(&mut self.slide, &mut p.slide);
+        swap(&mut self.island_ctx, &mut p.island_ctx);
+        swap(&mut self.gen_visto, &mut p.gen_visto);
+    }
+
+    /// Pone en uso la pantalla `j`.
+    pub fn usar(&mut self, j: usize) {
+        if j == self.cur || j >= self.pantallas.len() {
+            return;
+        }
+        let Some(mut p) = self.pantallas[j].take() else { return };
+        self.cambiar(&mut p);
+        self.pantallas[self.cur] = Some(p);
+        self.cur = j;
+    }
+
+    /// Pone en uso la pantalla dueña de `hwnd` (su dock o su isla). `false` si no es nuestra.
+    pub fn usar_ventana(&mut self, hwnd: HWND) -> bool {
+        if hwnd == self.hwnd || hwnd == self.island.hwnd {
+            return true;
+        }
+        let j = self.pantallas.iter().position(|p| p.as_ref().is_some_and(|p| p.hwnd == hwnd || p.island.hwnd == hwnd));
+        match j {
+            Some(j) => {
+                self.usar(j);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn usar_panel(&mut self) {
+        self.usar(self.panel_pant);
+    }
+
+    pub fn usar_menu(&mut self) {
+        self.usar(self.menu_pant);
+    }
+
+    /// Ejecuta `f` en cada pantalla y deja en uso la que lo estaba.
+    pub fn en_todas(&mut self, mut f: impl FnMut(&mut Self)) {
+        let base = self.cur;
+        for j in 0..self.pantallas.len() {
+            self.usar(j);
+            f(self);
+        }
+        self.usar(base);
+    }
+
+    /// Ejecuta `f` en las pantallas que no están en uso.
+    fn en_otras(&mut self, mut f: impl FnMut(&mut Self)) {
+        let base = self.cur;
+        for j in (0..self.pantallas.len()).filter(|&j| j != base) {
+            self.usar(j);
+            f(self);
+        }
+        self.usar(base);
+    }
+
+    /// Tras cada mensaje: las demás pantallas recolocan su dock si cambiaron los elementos y se
+    /// repintan si cambió algo común. Sin cambios no toca nada.
+    pub fn sincronizar(&mut self) {
+        let repintar = std::mem::take(&mut self.repintar);
+        let base = self.cur;
+        let generacion = self.items_gen;
+        for j in 0..self.pantallas.len() {
+            let visto = if j == self.cur { self.gen_visto } else { self.pantallas[j].as_ref().map_or(generacion, |p| p.gen_visto) };
+            if visto != generacion {
+                self.usar(j);
+                self.layout();
+            } else if repintar && j != base {
+                self.usar(j);
+                self.invalidate();
+            }
+        }
+        self.usar(base);
+    }
+
+    /// Datos comunes que llegan de otros hilos: se procesan una vez (en la pantalla del panel,
+    /// por si hay que redibujarlo) y las islas de las demás pantallas sacan sus avisos.
+    pub fn claude_updated_todas(&mut self) {
+        self.usar_panel();
+        self.claude_updated();
+        self.en_otras(|d| d.island_data_changed());
+    }
+
+    pub fn media_updated_todas(&mut self) {
+        self.usar_panel();
+        self.media_updated();
+        self.en_otras(|d| d.island_data_changed());
+    }
+
+    pub fn activity_changed_todas(&mut self) {
+        self.usar_panel();
+        let old = self.activity.clone();
+        self.activity_changed();
+        self.en_otras(|d| d.activity_updated(old.clone()));
+    }
+
+    pub fn update_overlap_todas(&mut self) {
+        self.update_overlap();
+    }
+
+    /// Copia nueva en el portapapeles (solo la escucha la isla principal): a todas las islas.
+    pub fn portapapeles_todas(&mut self) {
+        self.en_todas(|d| d.island_clipboard());
+    }
+
+    /// Crea o quita pantallas según las conectadas y la Configuración, y las recoloca.
+    /// Una ventana del dock y una isla por pantalla; la principal es siempre la primera.
+    pub fn rehacer_pantallas(&mut self) {
+        let mons = monitores();
+        self.n_monitores = mons.len();
+        // Pantalla elegida (0 = todas); si ya no está conectada, la principal.
+        let elegida = |p: u8| if p as usize > mons.len() { 1 } else { p as usize };
+        let (dp, ip) = (elegida(self.cfg.dock_pantalla), elegida(self.cfg.isla_pantalla));
+        // La principal siempre tiene su pantalla (su ventana es la dueña de paneles y menús),
+        // aunque su dock o su isla queden escondidos.
+        let quiere: Vec<(RECT, bool, bool)> = mons
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let d = dp == 0 || dp == i + 1;
+                let isl = ip == 0 || ip == i + 1;
+                (i == 0 || d || isl).then_some((*m, d, isl))
+            })
+            .collect();
+        self.usar(0);
+        while self.pantallas.len() > quiere.len().max(1) {
+            if let Some(Some(p)) = self.pantallas.pop() {
+                let (h, ih) = (p.hwnd, p.island.hwnd);
+                drop(p);
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(ih);
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(h);
+                }
+            }
+        }
+        for &(m, _, _) in quiere.iter().skip(self.pantallas.len()) {
+            let Some(hwnd) = crate::ventana_pantalla(m.left, m.top) else { break };
+            let (Ok(glass), Ok(island)) = (
+                GlassWindow::new(&self.comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 }),
+                island::Island::new(&self.comp, hwnd, false),
+            ) else {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                }
+                break;
+            };
+            self.pantallas.push(Some(Pantalla {
+                hwnd,
+                glass,
+                island,
+                mon: m,
+                con_dock: true,
+                con_isla: true,
+                cursor_x: 0.0,
+                inside: false,
+                mag: 0.0,
+                full_region: true,
+                hidden: false,
+                visible_frac: 1.0,
+                last_tick: Instant::now(),
+                scale_dpi: 1.0,
+                win_size: (0, 0),
+                hover: None,
+                pressed: None,
+                drag: None,
+                slide: HashMap::new(),
+                island_ctx: (false, false),
+                gen_visto: u64::MAX,
+            }));
+        }
+        let n = self.pantallas.len();
+        if self.panel_pant >= n {
+            self.panel.hide();
+            self.panel_pant = 0;
+        }
+        if self.menu_pant >= n {
+            self.menu_pant = 0;
+        }
+        for (j, &(m, d, isl)) in quiere.iter().enumerate().take(n) {
+            self.usar(j);
+            self.mon = m;
+            self.con_dock = d;
+            self.con_isla = isl;
+            self.layout();
+            self.island_layout();
+            self.island_settings_changed();
+        }
+        self.usar(0);
+        self.update_overlap();
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Datos
     // -----------------------------------------------------------------------------------------
 
@@ -452,7 +763,7 @@ impl Dock {
             self.tray_updated();
         }
         if changed {
-            self.invalidate();
+            self.invalidate_todas();
         }
     }
 
@@ -470,7 +781,7 @@ impl Dock {
             self.rebuild_items();
         }
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
-        self.invalidate();
+        self.invalidate_todas();
         self.island_data_changed();
         if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Prod)) {
             self.draw_panel();
@@ -484,7 +795,7 @@ impl Dock {
         if changed_presence {
             self.rebuild_items();
         }
-        self.invalidate();
+        self.invalidate_todas();
         self.island_data_changed();
         if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
             self.draw_panel();
@@ -509,7 +820,7 @@ impl Dock {
         }
         let old = std::mem::replace(&mut self.activity, new);
         self.activity_updated(old);
-        self.invalidate(); // insignia del elemento de Claude
+        self.invalidate_todas(); // insignia del elemento de Claude
         if self.panel.visible() && self.panel_kind == Some(PanelKind::Prod) {
             self.resize_panel();
             self.draw_panel();
@@ -525,7 +836,7 @@ impl Dock {
         if changed_presence {
             self.rebuild_items();
         }
-        self.invalidate();
+        self.invalidate_todas();
         if self.panel.visible() && self.panel_kind == Some(PanelKind::Tray) {
             self.resize_panel();
             self.draw_panel();
@@ -631,9 +942,7 @@ impl Dock {
         }
         items.push(Item::widget(Kind::Clock));
         self.items = items;
-        if self.hover.is_some_and(|h| h >= self.items.len()) {
-            self.hover = None;
-        }
+        self.items_gen = self.items_gen.wrapping_add(1);
         self.layout();
     }
 
@@ -713,13 +1022,9 @@ impl Dock {
         Frame { centers, scales, cap_left: x0 - total / 2.0, cap_w: self.base_width() + total }
     }
 
+    /// Pantalla de este dock (cada pantalla tiene el suyo).
     fn monitor_rect(&self) -> RECT {
-        unsafe {
-            let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(mon, &mut mi);
-            mi.rcMonitor
-        }
+        self.mon
     }
 
     /// Cápsula en reposo y totalmente visible, en coordenadas de pantalla.
@@ -734,6 +1039,24 @@ impl Dock {
     }
 
     pub fn layout(&mut self) {
+        self.gen_visto = self.items_gen;
+        if self.hover.is_some_and(|h| h >= self.items.len()) {
+            self.hover = None;
+        }
+        if self.pressed.is_some_and(|h| h >= self.items.len()) {
+            self.pressed = None;
+        }
+        if !self.con_dock {
+            // Pantalla solo con isla: su ventana del dock queda escondida.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+            }
+            let _ = self.dpi();
+            if self.island.win_size_dirty(self.scale_dpi) {
+                self.island_layout();
+            }
+            return;
+        }
         let cap = self.capsule_rect();
         let s = self.scale_dpi;
         let side = (EXTRA_W / 2.0 * s).round() as i32;
@@ -911,7 +1234,7 @@ impl Dock {
             self.hover = Some(to);
         }
         self.start_anim();
-        self.invalidate();
+        self.invalidate_todas();
         true
     }
 
@@ -933,7 +1256,7 @@ impl Dock {
                 self.start_anim();
             }
         }
-        self.invalidate();
+        self.invalidate_todas();
     }
 
     /// Windows quitó la captura del ratón (Esc, cambio de ventana...): soltar donde esté.
@@ -1127,56 +1450,123 @@ impl Dock {
     // Mostrar / ocultar (cuando una ventana tapa el dock)
     // -----------------------------------------------------------------------------------------
 
+    /// ¿La ventana `h` está en la pantalla de este dock? (por su centro)
+    fn en_mi_pantalla(&self, h: HWND) -> bool {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(h, &mut r).is_err() } {
+            return false;
+        }
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        cx >= self.mon.left && cx < self.mon.right && cy >= self.mon.top && cy < self.mon.bottom
+    }
+
+    /// La app que está más arriba en esta pantalla (sin minimizar), recorriendo el orden Z.
+    fn ventana_arriba(&self) -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
+        unsafe {
+            let mut h = GetTopWindow(None).unwrap_or_default();
+            for _ in 0..4000 {
+                if h.is_invalid() {
+                    break;
+                }
+                if self.windows.iter().any(|w| w.hwnd == h) && !IsIconic(h).as_bool() && self.en_mi_pantalla(h) {
+                    return h;
+                }
+                h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            }
+        }
+        HWND::default()
+    }
+
+    /// Mostrar o esconder el dock. Si se esconde en una pantalla, se esconde en todas; acercar
+    /// el ratón al borde de abajo de cualquiera lo saca en todas.
     pub fn update_overlap(&mut self) {
-        let fg = unsafe { GetForegroundWindow() };
-        if fg != self.foreground {
-            self.foreground = fg;
-            self.invalidate();
+        let mut estados = Vec::with_capacity(self.pantallas.len());
+        let mut vigia = None;
+        self.en_todas(|d| {
+            if d.con_dock && vigia.is_none() {
+                vigia = Some(d.cur);
+            }
+            estados.push(d.overlap_calc());
+        });
+        let ocultar = estados.iter().any(|e| e.0) && !estados.iter().any(|e| e.1);
+        let fullscreen = estados.iter().any(|e| e.3);
+        let tapado = estados.iter().any(|e| e.2);
+        // Un solo temporizador vigila el borde: el del primer dock visible.
+        self.en_todas(|d| {
+            let vigila = vigia == Some(d.cur);
+            d.overlap_apply(ocultar, fullscreen, tapado, vigila)
+        });
+    }
+
+    /// Lo que ve esta pantalla: (quiere esconder el dock, ratón cerca, ventana encima, pantalla
+    /// completa). De paso, la isla de esta pantalla se adapta a lo que tiene delante.
+    fn overlap_calc(&mut self) -> (bool, bool, bool, bool) {
+        let active = unsafe { GetForegroundWindow() };
+        if active != self.foreground {
+            self.foreground = active;
+            self.invalidate_todas();
         }
         let mut cursor = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut cursor);
         }
-        let dock = self.capsule_rect();
         let mon = self.monitor_rect();
-        let head = (HEAD * self.scale_dpi) as i32;
-        let cursor_near = cursor.y >= mon.bottom - 3
-            || (cursor.y >= dock.top - head && cursor.x >= dock.left && cursor.x <= dock.right && !self.hidden);
-        let mut r = RECT::default();
-        let got = unsafe { GetWindowRect(fg, &mut r).is_ok() };
-        let tracked = self.windows.iter().any(|w| w.hwnd == fg) && unsafe { !IsIconic(fg).as_bool() };
-        let overlapped = tracked
-            && got
-            && r.left < dock.right
-            && r.right > dock.left
-            && r.top < dock.bottom
-            && r.bottom > dock.top;
-        // Una ventana maximizada normal tiene borde redimensionable; un juego o vídeo a pantalla
-        // completa no, y además cubre el monitor entero.
-        let resizable = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
-        let fullscreen = tracked
-            && got
-            && !resizable
-            && r.left <= mon.left
-            && r.top <= mon.top
-            && r.right >= mon.right
-            && r.bottom >= mon.bottom;
-        let maximized = tracked && got && !fullscreen && r.top <= mon.top && r.left <= mon.left && r.right >= mon.right;
-        self.island_context(fullscreen, maximized);
+        let tracked = |h: HWND| self.windows.iter().any(|w| w.hwnd == h) && unsafe { !IsIconic(h).as_bool() };
+        // (pantalla completa, maximizada) de una ventana respecto a esta pantalla.
+        let forma = |h: HWND| -> (bool, bool, RECT) {
+            let mut r = RECT::default();
+            if !tracked(h) || unsafe { GetWindowRect(h, &mut r).is_err() } {
+                return (false, false, r);
+            }
+            // Una ventana maximizada normal tiene borde redimensionable; un juego o vídeo a
+            // pantalla completa no, y además cubre el monitor entero.
+            let resizable = unsafe { GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
+            let full = !resizable && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+            let max = !full && r.top <= mon.top && r.left <= mon.left && r.right >= mon.right;
+            (full, max, r)
+        };
+        // La isla mira la ventana que tiene delante en su pantalla: la activa si está en ella o,
+        // si no, la app de más arriba allí (un Chrome maximizado en la otra, por ejemplo).
+        let isla_fg = if self.pantallas.len() == 1 || self.en_mi_pantalla(active) { active } else { self.ventana_arriba() };
+        let (f_isla, m_isla, _) = forma(isla_fg);
+        let (fullscreen, _, r) = forma(active);
+        let activa_app = tracked(active);
+        self.island_context(f_isla, m_isla);
         self.island_poll(cursor);
-        let want_hidden = fullscreen || (overlapped && !cursor_near);
-        if want_hidden != self.hidden {
-            self.hidden = want_hidden;
-            if want_hidden {
+        if !self.con_dock {
+            return (false, false, false, false);
+        }
+        // El dock solo se esconde por la ventana activa (como con una sola pantalla).
+        let dock = self.capsule_rect();
+        let head = (HEAD * self.scale_dpi) as i32;
+        let en_pantalla = cursor.x >= mon.left && cursor.x < mon.right;
+        let cursor_near = (en_pantalla && cursor.y >= mon.bottom - 3 && cursor.y < mon.bottom)
+            || (cursor.y >= dock.top - head && cursor.y <= dock.bottom && cursor.x >= dock.left && cursor.x <= dock.right && !self.hidden);
+        let overlapped = activa_app && r.left < dock.right && r.right > dock.left && r.top < dock.bottom && r.bottom > dock.top;
+        (fullscreen || overlapped, cursor_near && !fullscreen, overlapped && !fullscreen, fullscreen)
+    }
+
+    fn overlap_apply(&mut self, ocultar: bool, fullscreen: bool, tapado: bool, vigila: bool) {
+        if !self.con_dock {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
+            }
+            return;
+        }
+        if ocultar != self.hidden {
+            self.hidden = ocultar;
+            if ocultar {
                 self.tip.hide();
             }
             self.start_anim();
         }
         // Mientras está escondido vigilamos el borde inferior con un temporizador barato (10 Hz).
+        // Un solo temporizador basta: mira todas las pantallas.
         unsafe {
-            if self.hidden && !fullscreen {
+            if vigila && self.hidden && !fullscreen {
                 SetTimer(Some(self.hwnd), TIMER_EDGE, 100, None);
-            } else if overlapped && !fullscreen {
+            } else if vigila && tapado && !fullscreen {
                 SetTimer(Some(self.hwnd), TIMER_EDGE, 150, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
@@ -1249,6 +1639,12 @@ impl Dock {
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    /// Repinta este dock y, al acabar el mensaje, los de las demás pantallas.
+    pub fn invalidate_todas(&mut self) {
+        self.invalidate();
+        self.repintar = true;
     }
 
     fn bitmap(&mut self, rt: &ID2D1RenderTarget, source: &str, px: i32) -> Option<ID2D1Bitmap> {
@@ -1576,6 +1972,7 @@ impl Dock {
             return;
         }
         self.tip.hide();
+        self.panel_pant = self.cur;
         self.panel_kind = Some(kind);
         self.panel_hover = None;
         self.vol_drag = false;
@@ -3012,6 +3409,7 @@ impl Dock {
         let cx = wr.left + (fr.centers[i] * s).round() as i32;
         let bottom = wr.top + ((HEAD - 2.0) * s).round() as i32;
         let mon = self.monitor_rect();
+        self.menu_pant = self.cur;
         menu::show(e, cx, bottom, s, mon.left, mon.right);
     }
 
