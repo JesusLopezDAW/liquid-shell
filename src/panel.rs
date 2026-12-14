@@ -70,7 +70,10 @@ pub struct Panel {
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 && keeps_open(HWND(lp.0 as _)) => {
+            // Con clic derecho en un icono de la bandeja, Windows a veces no dice qué ventana se
+            // activa (otro proceso, `lp` vacío) aunque sea el menú de esa app: se decide un momento
+            // después mirando la ventana de delante, para que el panel no se cierre bajo el menú.
+            WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 && (keeps_open(HWND(lp.0 as _)) || KEEP_PID.load(Ordering::Relaxed) != 0) => {
                 // Impr Pant / Recortes o el menú de un icono de la bandeja: el panel sigue a la
                 // vista y se cierra cuando eso termine y el foco vaya a otra parte.
                 SetTimer(Some(hwnd), 1, 300, None);
