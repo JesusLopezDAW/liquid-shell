@@ -1483,15 +1483,19 @@ impl Dock {
     pub fn update_overlap(&mut self) {
         let mut estados = Vec::with_capacity(self.pantallas.len());
         let mut vigia = None;
+        let mut isla_escondida = false;
         self.en_todas(|d| {
             if d.con_dock && vigia.is_none() {
                 vigia = Some(d.cur);
             }
             estados.push(d.overlap_calc());
+            // Isla escondida arriba (ventana maximizada): solo sale vigilando el borde de arriba.
+            isla_escondida |= d.isla_espera_borde();
         });
+        let vigia = vigia.or(Some(0));
         let ocultar = estados.iter().any(|e| e.0) && !estados.iter().any(|e| e.1);
         let fullscreen = estados.iter().any(|e| e.3);
-        let tapado = estados.iter().any(|e| e.2);
+        let tapado = estados.iter().any(|e| e.2) || isla_escondida;
         // Un solo temporizador vigila el borde: el del primer dock visible.
         self.en_todas(|d| {
             let vigila = vigia == Some(d.cur);
@@ -1549,8 +1553,13 @@ impl Dock {
 
     fn overlap_apply(&mut self, ocultar: bool, fullscreen: bool, tapado: bool, vigila: bool) {
         if !self.con_dock {
+            // Sin dock aquí: el temporizador del borde puede hacer falta igual (isla escondida).
             unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
+                if vigila && tapado {
+                    SetTimer(Some(self.hwnd), TIMER_EDGE, 120, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
+                }
             }
             return;
         }

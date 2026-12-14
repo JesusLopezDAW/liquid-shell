@@ -549,7 +549,7 @@ impl Dock {
     }
 
     fn island_alert(&mut self, kind: AlertKind, ms: u32) {
-        if !self.cfg.isla || !self.con_isla {
+        if !self.cfg.isla || !self.isla_de_avisos() {
             return;
         }
         if matches!(self.island.mode, Mode::Expanded | Mode::Clipboard | Mode::Hidden) {
@@ -673,6 +673,16 @@ impl Dock {
             0x031D => self.island_clipboard(),
             _ => {}
         }
+    }
+
+    /// La isla está escondida y solo sale al llevar el ratón al borde de arriba (hay que vigilarlo).
+    pub fn isla_espera_borde(&self) -> bool {
+        self.con_isla && self.island.mode == Mode::Mini && !self.island.hovering
+    }
+
+    /// Los avisos salen en una sola isla: la de la pantalla principal (o la primera que tenga isla).
+    fn isla_de_avisos(&self) -> bool {
+        self.con_isla && !self.pantallas[..self.cur].iter().flatten().any(|p| p.con_isla)
     }
 
     /// Sondeo barato del dock (cada 100-150 ms con una ventana encima): el ratón pegado al
