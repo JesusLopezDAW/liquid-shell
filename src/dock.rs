@@ -1460,6 +1460,34 @@ impl Dock {
         cx >= self.mon.left && cx < self.mon.right && cy >= self.mon.top && cy < self.mon.bottom
     }
 
+    /// ¿`h` ocupa esta pantalla a pantalla completa? Vale para juegos en pantalla completa de
+    /// verdad (Direct3D, lo dice Windows) y en "ventana sin bordes" (Fortnite y casi todos los
+    /// juegos de ahora): una ventana que cubre el monitor entero sin ser una ventana maximizada
+    /// normal. No hace falta que sea una de las apps del dock: muchos juegos no lo son.
+    fn pantalla_completa(&self, h: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsZoomed};
+        if h.is_invalid() {
+            return false;
+        }
+        let cls = apps::class_name(h);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return false; // el escritorio también "cubre" la pantalla
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid == self.own_pid {
+            return false;
+        }
+        // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
+        let windows_dice = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map(|q| matches!(q.0, 2 | 3 | 4)).unwrap_or(false) };
+        let mon = self.mon;
+        let mut r = RECT::default();
+        let cubre = unsafe { GetWindowRect(h, &mut r).is_ok() } && r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom;
+        let resizable = unsafe { GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 };
+        let zoomed = unsafe { IsZoomed(h).as_bool() };
+        (windows_dice && cubre) || (cubre && (!resizable || !zoomed))
+    }
+
     /// La app que está más arriba en esta pantalla (sin minimizar), recorriendo el orden Z.
     fn ventana_arriba(&self) -> HWND {
         use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
@@ -1534,8 +1562,11 @@ impl Dock {
         // si no, la app de más arriba allí (un Chrome maximizado en la otra, por ejemplo).
         let isla_fg = if self.pantallas.len() == 1 || self.en_mi_pantalla(active) { active } else { self.ventana_arriba() };
         let (f_isla, m_isla, _) = forma(isla_fg);
-        let (fullscreen, _, r) = forma(active);
+        let (_, _, r) = forma(active);
         let activa_app = tracked(active);
+        // Juegos y vídeos a pantalla completa: la activa, si está en esta pantalla.
+        let fullscreen = self.en_mi_pantalla(active) && self.pantalla_completa(active);
+        let f_isla = if isla_fg == active { fullscreen } else { f_isla };
         self.island_context(f_isla, m_isla);
         self.island_poll(cursor);
         if !self.con_dock {
