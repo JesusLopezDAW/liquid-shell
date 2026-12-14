@@ -73,8 +73,14 @@ fn right_h(n: usize) -> f32 {
     h_cuentas(n) + H_PANTALLAS + H_CONSUMO + CC_GAP * 2.0
 }
 
-pub fn settings_h(n: usize) -> f32 {
-    PANEL_PAD + 30.0 + left_h(n).max(right_h(n)) + PANEL_PAD
+pub fn settings_h(n: usize, novedades: usize) -> f32 {
+    PANEL_PAD + 30.0 + h_novedades(novedades) + left_h(n).max(right_h(n)) + PANEL_PAD
+}
+
+/// Tarjeta de versión nueva (arriba, a todo el ancho): título, hasta 4 líneas de notas y el botón.
+const NOTAS_MAX: usize = 4;
+fn h_novedades(lineas: usize) -> f32 {
+    if lineas == 0 { 0.0 } else { TITLE_H + lineas.min(NOTAS_MAX) as f32 * 18.0 + 14.0 + CC_GAP }
 }
 
 /// Número con coma decimal, como se escribe en español.
@@ -317,6 +323,20 @@ impl Dock {
                 crate::cuentas::guardar(&self.cuentas);
                 self.invalidate_todas();
             }
+            Hit::Actualizar => {
+                use crate::actualizar::Estado;
+                let n = match &self.act {
+                    Estado::Disponible(n) => Some(n.clone()),
+                    // Reintentar: se vuelve a buscar la última versión en otro hilo.
+                    Estado::Error(_) => None,
+                    _ => return,
+                };
+                match n {
+                    Some(n) => crate::actualizar::instalar(self.main_hwnd, self.act_shared.clone(), n),
+                    None => crate::actualizar::reintentar(self.main_hwnd, self.act_shared.clone()),
+                }
+                self.act = self.act_shared.lock().map(|g| g.clone()).unwrap_or_default();
+            }
             Hit::AddClaude | Hit::AddCodex => {
                 self.panel.hide();
                 crate::cuentas::anadir(if h == Hit::AddCodex { crate::cuentas::Prov::Codex } else { crate::cuentas::Prov::Claude });
@@ -375,6 +395,7 @@ impl Dock {
             self.label(&rt, &brush, "Configuración", head, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             self.label(&rt, &brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), head, 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
             y += 30.0 * s;
+            y = self.draw_novedades(&rt, &brush, l, y, r - l);
             let n = self.cuentas.len();
             let bottom = y + left_h(n).max(right_h(n)) * s;
             let (lx, rx) = (l, l + (COL_W + COL_GAP) * s);
@@ -496,6 +517,68 @@ impl Dock {
             self.small(&rt, &brush, &foot, D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 68.0 * s, right: rc.right - 14.0 * s, bottom: my + 86.0 * s }, muted);
         }
         let _ = self.panel.glass.end();
+    }
+
+    /// Líneas de notas que enseña la tarjeta de versión nueva (0 = no hay tarjeta).
+    pub fn lineas_novedades(&self) -> usize {
+        use crate::actualizar::Estado;
+        match &self.act {
+            Estado::AlDia => 0,
+            Estado::Disponible(n) => n.notas.lines().count().clamp(1, NOTAS_MAX),
+            Estado::Descargando(_) | Estado::Error(_) => 1,
+        }
+    }
+
+    /// Hay versión nueva: tarjeta con sus novedades y el botón para actualizar. Devuelve la `y`
+    /// por la que siguen las demás tarjetas.
+    fn draw_novedades(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) -> f32 {
+        use crate::actualizar::Estado;
+        let n = self.lineas_novedades();
+        if n == 0 {
+            return y;
+        }
+        let s = self.scale_dpi;
+        let h = h_novedades(n) - CC_GAP;
+        let (titulo, lineas, boton): (String, Vec<String>, Option<&str>) = match self.act.clone() {
+            Estado::Disponible(v) => {
+                let l: Vec<String> = v.notas.lines().take(NOTAS_MAX).map(String::from).collect();
+                (format!("Nueva versión {}", v.version), if l.is_empty() { vec!["Mejoras y arreglos".into()] } else { l }, Some("Actualizar"))
+            }
+            Estado::Descargando(v) => (format!("Nueva versión {v}"), vec!["Descargando… el instalador se abrirá solo".into()], None),
+            Estado::Error(e) => ("No se pudo actualizar".into(), vec![e], Some("Reintentar")),
+            Estado::AlDia => return y,
+        };
+        let rc = self.card(rt, brush, x, y, w / s, h, &titulo, None);
+        for (i, t) in lineas.iter().enumerate() {
+            let top = rc.top + (TITLE_H + i as f32 * 18.0) * s;
+            self.small(rt, brush, &format!("·  {t}"), D2D_RECT_F { left: rc.left + 14.0 * s, top, right: rc.right - 150.0 * s, bottom: top + 18.0 * s }, ink(0.75));
+        }
+        if let Some(b) = boton {
+            let cy = (rc.top + rc.bottom) / 2.0;
+            let br = D2D_RECT_F { left: rc.right - 134.0 * s, top: cy - 16.0 * s, right: rc.right - 14.0 * s, bottom: cy + 16.0 * s };
+            self.button(rt, brush, br, b, Hit::Actualizar, 1);
+        }
+        y + h_novedades(n) * s
+    }
+
+    /// Llega el resultado de comprobar o descargar una versión: aviso en la isla la primera vez.
+    pub fn actualizacion(&mut self) {
+        use crate::actualizar::Estado;
+        self.act = self.act_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        if let Estado::Disponible(n) = &self.act {
+            if self.act_avisada != n.version {
+                self.act_avisada = n.version.clone();
+                let (v, nota) = (n.version.clone(), n.notas.lines().next().unwrap_or("Toca para ver las novedades").to_string());
+                // Los avisos salen en la isla de la pantalla principal.
+                let base = self.cur;
+                self.en_todas(|d| d.island_aviso_version(&v, &nota));
+                self.usar(base);
+            }
+        }
+        if self.panel.visible() && self.panel_kind == Some(PanelKind::Settings) {
+            self.resize_panel();
+            self.draw_panel();
+        }
     }
 
     /// Pantallas: dónde salen el dock y la isla (todas, la principal o una en concreto).

@@ -1006,11 +1006,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 fn main() -> windows::core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let uninstall_mode = args.iter().any(|a| a == "--desinstalar");
+    // `--actualizar`: lo abre liquid-shell al pulsar "Actualizar"; empieza solo, con las opciones
+    // de la instalación anterior.
+    let auto_update = args.iter().any(|a| a == "--actualizar");
     unsafe {
         // Hace falta ser administrador para registrar el arranque elevado: se pide una vez.
         if !IsUserAnAdmin().as_bool() {
             let me = std::env::current_exe().unwrap_or_default();
-            let params = if uninstall_mode { "--desinstalar" } else { "" };
+            let params = if uninstall_mode { "--desinstalar" } else if auto_update { "--actualizar" } else { "" };
             let r = ShellExecuteW(None, w!("runas"), &HSTRING::from(me.as_os_str()), &HSTRING::from(params), PCWSTR::null(), SW_SHOWNORMAL);
             if r.0 as isize <= 32 {
                 MessageBoxW(None, w!("Hace falta permiso de administrador para instalar liquid-shell."), w!("liquid-shell"), MB_ICONINFORMATION);
@@ -1119,6 +1122,9 @@ fn main() -> windows::core::Result<()> {
         });
         let _ = ERR.with(|e| e.borrow().len());
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if auto_update && !uninstall_mode && install_dir().join("liquid-shell.exe").exists() {
+            with_app(|a| a.start_work());
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

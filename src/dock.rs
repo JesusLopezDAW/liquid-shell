@@ -139,6 +139,8 @@ enum Hit {
     AddClaude,
     AddCodex,
     OpenSettings,
+    /// Descargar e instalar la versión nueva (o reintentar).
+    Actualizar,
 }
 
 /// Icono que se está arrastrando para reordenar.
@@ -376,6 +378,10 @@ pub struct Dock {
     menu_jumps: Vec<crate::jumplist::JItem>,
     menu_app: String,
     menu_x: i32,
+    /// Actualizaciones: estado que comparte el hilo de GitHub, copia local y última versión avisada.
+    pub act_shared: crate::actualizar::Shared,
+    act: crate::actualizar::Estado,
+    act_avisada: String,
     /// Animaciones de Mac: iconos que rebotan al abrir su app y los que acaban de aparecer.
     bounce: HashMap<String, Instant>,
     appear: HashMap<String, f32>,
@@ -509,6 +515,9 @@ impl Dock {
             menu_jumps: Vec::new(),
             menu_app: String::new(),
             menu_x: 0,
+            act_shared: Default::default(),
+            act: Default::default(),
+            act_avisada: String::new(),
             bounce: HashMap::new(),
             appear: HashMap::new(),
         };
@@ -2163,7 +2172,7 @@ impl Dock {
             PanelKind::Claude => (PANEL_W + DETAIL_W, self.panel_height()),
             PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
-            PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len())),
+            PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len(), self.lineas_novedades())),
             PanelKind::Tray => {
                 let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
                 let _ = rows;
@@ -3291,7 +3300,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);

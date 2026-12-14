@@ -104,6 +104,8 @@ enum AlertKind {
     ClaudeWaiting(String, String),
     /// Micrófono o cámara empiezan a usarse: (app, es cámara).
     Privacy(String, bool),
+    /// Hay una versión nueva de liquid-shell: (versión, primera novedad).
+    Version(String, String),
 }
 
 
@@ -664,6 +666,12 @@ impl Dock {
             WM_LBUTTONUP => match (self.island.mode, hit) {
                 (Mode::Expanded | Mode::Clipboard, Some(h)) => self.island_action(h),
                 (Mode::Expanded | Mode::Clipboard, None) => {}
+                // Aviso de versión nueva: abre Configuración, donde están las novedades y el botón.
+                (Mode::Alert, _) if matches!(self.island.alert, Some(AlertKind::Version(..))) => {
+                    self.island.alert = None;
+                    self.island_rest();
+                    self.open_settings(usize::MAX);
+                }
                 _ => self.island_set_mode(Mode::Expanded),
             },
             WM_RBUTTONUP => {
@@ -673,6 +681,11 @@ impl Dock {
             0x031D => self.island_clipboard(),
             _ => {}
         }
+    }
+
+    /// Aviso de versión nueva (solo sale en la isla de los avisos).
+    pub fn island_aviso_version(&mut self, version: &str, nota: &str) {
+        self.island_alert(AlertKind::Version(version.to_string(), one_line(nota)), 9000);
     }
 
     /// La isla está escondida y solo sale al llevar el ratón al borde de arriba (hay que vigilarlo).
@@ -1148,6 +1161,13 @@ impl Dock {
                 let sub = if resets.is_empty() { String::new() } else { format!("Se reinicia {resets}") };
                 self.i_text(rt, brush, &title, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &sub, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            AlertKind::Version(v, nota) => {
+                unsafe { brush.SetColor(&hex(0x0A84FF, alpha)) };
+                self.glyph(rt, brush, '\u{E896}', icon_box(28.0 * s), 18.0 * s);
+                let head = format!("liquid-shell {v} disponible");
+                self.i_text(rt, brush, &head, D2D_RECT_F { left: a.left + 50.0 * s, top: cy - 19.0 * s, right: a.right - 16.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+                self.i_text(rt, brush, &nota, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Claude(p) => {
                 let c = level_color(p as f32);

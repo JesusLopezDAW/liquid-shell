@@ -1,0 +1,149 @@
+//! Actualizaciones automáticas desde GitHub Releases.
+//!
+//! Un hilo pregunta a GitHub por la última versión al arrancar (pasado un minuto, para no
+//! competir con el arranque de Windows) y luego cada 6 horas: una petición pequeña, sin nada
+//! más en marcha entre medias. Si hay una versión mayor, avisa al dock (`WM_ACTUALIZACION`),
+//! que lo enseña en la isla y en Configuración. "Actualizar" descarga el instalador nuevo a
+//! `%TEMP%` y lo abre; el instalador ya sabe cerrar la versión en marcha y sustituirla.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+pub const WM_ACTUALIZACION: u32 = 0x8000 + 12;
+const REPO: &str = "JesusLopezDAW/liquid-shell";
+const INSTALADOR: &str = "liquid-shell-setup.exe";
+
+#[derive(Clone, Debug, Default)]
+pub struct Nueva {
+    pub version: String,
+    /// Notas del parche (texto de la release, sin el Markdown más ruidoso).
+    pub notas: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum Estado {
+    #[default]
+    AlDia,
+    Disponible(Nueva),
+    Descargando(String),
+    /// Algo falló al descargar: el aviso amable con lo que se puede hacer.
+    Error(String),
+}
+
+pub type Shared = Arc<Mutex<Estado>>;
+
+/// "0.2.1" > "0.2.0"; acepta la "v" delante.
+fn partes(v: &str) -> Vec<u32> {
+    v.trim().trim_start_matches(['v', 'V']).split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+pub fn es_mayor(nueva: &str, actual: &str) -> bool {
+    partes(nueva) > partes(actual)
+}
+
+fn limpiar_notas(md: &str) -> String {
+    md.lines()
+        .map(|l| l.trim().trim_start_matches('#').trim().trim_start_matches(['-', '*']).trim().replace("**", "").replace('`', ""))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Pregunta a GitHub por la última versión publicada.
+pub fn comprobar() -> Option<Nueva> {
+    let path = format!("/repos/{REPO}/releases/latest");
+    let r = crate::usage::https("GET", "api.github.com", &path, "User-Agent: liquid-shell\r\nAccept: application/vnd.github+json\r\n", None).ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
+    let tag = v["tag_name"].as_str()?.to_string();
+    let url = v["assets"].as_array()?.iter().find(|a| a["name"].as_str() == Some(INSTALADOR))?["browser_download_url"].as_str()?.to_string();
+    Some(Nueva { version: tag.trim_start_matches(['v', 'V']).to_string(), notas: limpiar_notas(v["body"].as_str().unwrap_or_default()), url })
+}
+
+pub fn spawn(hwnd: HWND, shared: Shared) {
+    let h = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        loop {
+            if let Some(n) = comprobar().filter(|n| es_mayor(&n.version, env!("CARGO_PKG_VERSION"))) {
+                if let Ok(mut g) = shared.lock() {
+                    // No pisar una descarga en marcha.
+                    if matches!(*g, Estado::AlDia | Estado::Disponible(_) | Estado::Error(_)) {
+                        *g = Estado::Disponible(n);
+                    }
+                }
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as _)), WM_ACTUALIZACION, WPARAM(0), LPARAM(0));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+    });
+}
+
+/// Separa `https://host/ruta` en (host, ruta).
+fn partir_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    Some((host.to_string(), format!("/{path}")))
+}
+
+/// Descarga el instalador nuevo en otro hilo y lo abre. El dock se entera por `WM_ACTUALIZACION`.
+pub fn instalar(hwnd: HWND, shared: Shared, n: Nueva) {
+    if let Ok(mut g) = shared.lock() {
+        *g = Estado::Descargando(n.version.clone());
+    }
+    let h = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let fin = |e: Estado| {
+            if let Ok(mut g) = shared.lock() {
+                *g = e;
+            }
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as _)), WM_ACTUALIZACION, WPARAM(0), LPARAM(0));
+            }
+        };
+        // GitHub redirige la descarga a su almacén; WinHTTP sigue la redirección solo.
+        let bytes = partir_url(&n.url)
+            .and_then(|(host, path)| crate::usage::https("GET", &host, &path, "User-Agent: liquid-shell\r\n", None).ok())
+            .filter(|r| r.status == 200 && r.body.len() > 100_000)
+            .map(|r| r.body);
+        let Some(bytes) = bytes else {
+            return fin(Estado::Error("No se pudo descargar. Revisa la conexión y vuelve a probar.".into()));
+        };
+        let dest = std::env::temp_dir().join(format!("liquid-shell-setup-{}.exe", n.version));
+        if std::fs::write(&dest, &bytes).is_err() {
+            return fin(Estado::Error("No se pudo guardar el instalador en la carpeta temporal.".into()));
+        }
+        // `--actualizar`: el instalador empieza solo, sin esperar a que pulses su botón.
+        let ok = std::process::Command::new(&dest).arg("--actualizar").spawn().is_ok();
+        fin(if ok { Estado::Disponible(n) } else { Estado::Error("Se descargó, pero Windows no dejó abrir el instalador.".into()) });
+    });
+}
+
+/// "Reintentar" tras un error: vuelve a preguntar a GitHub en otro hilo.
+pub fn reintentar(hwnd: HWND, shared: Shared) {
+    if let Ok(mut g) = shared.lock() {
+        *g = Estado::Descargando(String::new());
+    }
+    let h = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let e = match comprobar() {
+            Some(n) if es_mayor(&n.version, env!("CARGO_PKG_VERSION")) => Estado::Disponible(n),
+            Some(_) => Estado::AlDia,
+            None => Estado::Error("Sin conexión con GitHub. Prueba de nuevo en un rato.".into()),
+        };
+        if let Ok(mut g) = shared.lock() {
+            *g = e;
+        }
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_ACTUALIZACION, WPARAM(0), LPARAM(0));
+        }
+    });
+}

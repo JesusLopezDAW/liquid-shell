@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod actualizar;
 mod apps;
 mod audio;
 mod claude;
@@ -196,6 +197,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             activity::WM_ACTIVITY => {
                 with_dock(|d| d.activity_changed_todas());
+                LRESULT(0)
+            }
+            actualizar::WM_ACTUALIZACION => {
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.actualizacion()
+                });
                 LRESULT(0)
             }
             control::WM_CONTROL => {
@@ -472,6 +480,10 @@ fn main() -> windows::core::Result<()> {
         tray::init(hwnd);
         activity::spawn(hwnd, activity_shared);
         DOCK.with(|d| *d.borrow_mut() = Some(dock));
+        // Versiones nuevas en GitHub (una consulta al minuto de arrancar y luego cada 6 h).
+        if let Some(act) = with_dock(|d| d.act_shared.clone()) {
+            actualizar::spawn(hwnd, act);
+        }
         with_dock(|d| {
             d.layout();
             // Un dock y una isla más por cada pantalla (según Configuración › Pantallas).
