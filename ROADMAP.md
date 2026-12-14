@@ -39,7 +39,7 @@
 
 ## Pendiente (para la próxima sesión, en orden)
 
-1. Comprobar con Jesus la 0.2.8: actualización con el botón de principio a fin y el cursor en la segunda pantalla al traer Chrome minimizado.
+1. **Cursor invisible en la segunda pantalla** (sigue en la 0.2.8): al traer desde el dock una ventana minimizada que está en la otra pantalla, el cursor no se ve hasta hacer clic. Con liquid-shell cerrado y Alt+Tab va bien. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true). Siguiente prueba: con liquid-shell abierto traerla con Alt+Tab (si falla, es la barra escondida o nuestras ventanas; si no, el clic del dock). Ideas: barra de tareas oculta (Shell_SecondaryTrayWnd), animación de minimizar hacia una barra oculta, foco en una ventana WS_EX_NOACTIVATE. La actualización con el botón ya funciona de principio a fin (0.2.7 y 0.2.8).
 2. **Menú de clic derecho de las apps** del dock más parecido al de Windows (le gusta más el de Windows).
 3. **Botón de Windows personalizado**: icono propio en el dock y, al pulsarlo, un panel nuestro con el widget que elija (falta que diga qué quiere dentro).
 4. **Codex en la isla** junto a Claude (sus sesiones están en `~/.codex/sessions`), con aviso de "ha terminado".
