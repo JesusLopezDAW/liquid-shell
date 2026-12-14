@@ -405,6 +405,15 @@ fn main() -> windows::core::Result<()> {
             }
         }
     }
+    // Diagnóstico: `liquid-shell --version-json <archivo>` guarda lo que responde GitHub y sale.
+    if let Some(i) = args.iter().position(|a| a == "--version-json") {
+        let n = actualizar::comprobar();
+        let txt = format!("{:?}\nactual {}", n, env!("CARGO_PKG_VERSION"));
+        if let Some(path) = args.get(i + 1) {
+            let _ = std::fs::write(path, txt);
+        }
+        return Ok(());
+    }
     // Diagnóstico: `liquid-shell --uso-json <archivo>` guarda los datos de uso de Claude y sale.
     if let Some(i) = args.iter().position(|a| a == "--uso-json") {
         let v = usage::Collector::new().collect();

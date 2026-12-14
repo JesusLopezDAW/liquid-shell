@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput,
-    VIRTUAL_KEY, VK_CONTROL, VK_MENU,
+    VIRTUAL_KEY,
 };
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription};
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
@@ -430,25 +430,6 @@ fn wait_foreground(hwnd: HWND) -> bool {
     false
 }
 
-fn tap_keys(keys: &[VIRTUAL_KEY]) {
-    let mut inputs = Vec::new();
-    for &vk in keys {
-        for up in [false, true] {
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
-                        ..Default::default()
-                    },
-                },
-            });
-        }
-    }
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-}
-
 /// ¿Es una ventana de la herramienta de capturas (Impr Pant, Win+Mayús+S, Recortes)?
 pub fn is_capture_tool(hwnd: HWND) -> bool {
     if hwnd.is_invalid() {
@@ -486,12 +467,8 @@ pub fn focus(hwnd: HWND) {
         // Sin AttachThreadInput: unir nuestra entrada a la de otra app comparte también el estado
         // del cursor, y la app que recibía el foco (VS Code, en otra pantalla) se quedaba con el
         // cursor invisible.
-        // Pulsar Alt y luego Ctrl desbloquea SetForegroundWindow sin dejar la otra app en modo menú.
-        tap_keys(&[VK_MENU, VK_CONTROL]);
-        let _ = SetForegroundWindow(hwnd);
-        if wait_foreground(hwnd) {
-            return;
-        }
+        // Tampoco se simulan teclas (Alt, Ctrl): con "Ocultar el puntero mientras se escribe" Windows
+        // escondía el cursor en la app que recibía el foco.
         // Ventanas de administrador (Administrador de tareas...): Windows bloquea ShowWindow
         // desde un programa normal, pero sí deja traerlas y restaurarlas con SwitchToThisWindow.
         SwitchToThisWindow(hwnd, true);
