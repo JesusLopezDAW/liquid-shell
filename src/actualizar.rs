@@ -47,7 +47,8 @@ pub fn es_mayor(nueva: &str, actual: &str) -> bool {
 
 fn limpiar_notas(md: &str) -> String {
     md.lines()
-        .map(|l| l.trim().trim_start_matches('#').trim().trim_start_matches(['-', '*']).trim().replace("**", "").replace('`', ""))
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.trim().trim_start_matches(['-', '*']).trim().replace("**", "").replace('`', ""))
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("\n")

@@ -335,7 +335,7 @@ impl Dock {
                     Some(n) => crate::actualizar::instalar(self.main_hwnd, self.act_shared.clone(), n),
                     None => crate::actualizar::reintentar(self.main_hwnd, self.act_shared.clone()),
                 }
-                self.act = self.act_shared.lock().map(|g| g.clone()).unwrap_or_default();
+                self.actualizacion();
             }
             Hit::AddClaude | Hit::AddCodex => {
                 self.panel.hide();
@@ -564,8 +564,14 @@ impl Dock {
     /// Llega el resultado de comprobar o descargar una versión: aviso en la isla la primera vez.
     pub fn actualizacion(&mut self) {
         use crate::actualizar::Estado;
+        let antes = !matches!(self.act, Estado::AlDia);
         self.act = self.act_shared.lock().map(|g| g.clone()).unwrap_or_default();
-        if let Estado::Disponible(n) = &self.act {
+        if antes != !matches!(self.act, Estado::AlDia) {
+            self.rebuild_items(); // aparece o se va el botón de actualizar del dock
+        }
+        self.invalidate_todas();
+        // Con un juego a pantalla completa no se interrumpe: el aviso espera a que salgas.
+        if let Estado::Disponible(n) = &self.act.clone() && !self.modo_juego {
             if self.act_avisada != n.version {
                 self.act_avisada = n.version.clone();
                 let (v, nota) = (n.version.clone(), n.notas.lines().next().unwrap_or("Toca para ver las novedades").to_string());

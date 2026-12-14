@@ -87,6 +87,8 @@ pub enum Kind {
     Claude,
     System,
     Clock,
+    /// Hay una versión nueva: a la derecha del todo, tras una raya; al pulsarlo se actualiza.
+    Actualizar,
     Media,
     Tray,
 }
@@ -286,6 +288,8 @@ pub struct Dock {
     /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
     /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
     modo_juego: bool,
+    /// Volver a mirar el aviso de versión nueva al salir de un juego.
+    repetir_aviso: bool,
     pub own_pid: u32,
     pinned: Vec<Pinned>,
     windows: Vec<AppWindow>,
@@ -439,6 +443,7 @@ impl Dock {
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
             overlap_pendiente: false,
             modo_juego: false,
+            repetir_aviso: false,
             own_pid,
             pinned: crate::config::load_pins(),
             windows: Vec::new(),
@@ -997,6 +1002,9 @@ impl Dock {
             items.push(Item::widget(Kind::Tray));
         }
         items.push(Item::widget(Kind::Clock));
+        if !matches!(self.act, crate::actualizar::Estado::AlDia) {
+            items.push(Item::widget(Kind::Actualizar));
+        }
         // Animaciones de Mac: los iconos que siguen se deslizan a su nuevo sitio y los nuevos crecen.
         let anim = self.cfg.animaciones && !self.items.is_empty();
         let s = self.scale_dpi.max(0.1);
@@ -1073,6 +1081,10 @@ impl Dock {
     /// Centro X del elemento `i` en reposo, relativo a la cápsula en reposo.
     fn base_center(&self, i: usize) -> f32 {
         let mut sep = if i >= self.app_count() && self.app_count() > 0 { SEP } else { 0.0 };
+        // Raya antes del botón de actualizar (siempre el último).
+        if self.items.get(i).is_some_and(|it| it.kind == Kind::Actualizar) {
+            sep += SEP;
+        }
         if let Some((_, e)) = self.prod {
             if i >= e && e < self.items.len() {
                 sep += SEP;
@@ -1392,6 +1404,18 @@ impl Dock {
                 let n = it.windows.len();
                 if n > 1 { format!("{} · {n} ventanas", it.name) } else { it.name.clone() }
             }
+            Kind::Actualizar => {
+                use crate::actualizar::Estado;
+                match &self.act {
+                    Estado::Disponible(n) => {
+                        let notas: Vec<&str> = n.notas.lines().take(4).collect();
+                        format!("Actualizar a liquid-shell {}\n{}", n.version, notas.join("\n"))
+                    }
+                    Estado::Descargando(_) => "Descargando la versión nueva…".into(),
+                    Estado::Error(e) => format!("No se pudo actualizar\n{e}\nPulsa para reintentar"),
+                    Estado::AlDia => String::new(),
+                }
+            }
             Kind::Clock => {
                 let mut d = self.clock.long_date.clone();
                 if let Some(c) = d.get_mut(0..1) {
@@ -1525,6 +1549,7 @@ impl Dock {
             Kind::Tray => return self.open_panel(PanelKind::Tray, i),
             Kind::System => return apps::launch("taskmgr.exe"),
             Kind::Clock => return apps::launch("ms-actioncenter:"),
+            Kind::Actualizar => return self.settings_action(Hit::Actualizar),
             Kind::App => {}
         }
         let item = &self.items[i];
@@ -1665,6 +1690,10 @@ impl Dock {
         let juego = fullscreen || self.juego_abierto();
         if juego != self.modo_juego {
             self.modo_juego = juego;
+            if !juego {
+                // Al salir del juego: el aviso de versión nueva que se guardó.
+                self.repetir_aviso = true;
+            }
             self.tip.hide();
             crate::preview::hide();
             // Al ocultar o volver, cada pantalla recoloca (o esconde) su dock y su isla.
@@ -1672,6 +1701,9 @@ impl Dock {
                 d.layout();
                 d.island_layout();
             });
+        }
+        if std::mem::take(&mut self.repetir_aviso) {
+            self.actualizacion();
         }
         // Un solo temporizador vigila el borde: el del primer dock visible.
         self.en_todas(|d| {
@@ -1933,6 +1965,9 @@ impl Dock {
                 }
                 None => cuts.push(apps_n),
             }
+            if self.items.last().is_some_and(|it| it.kind == Kind::Actualizar) {
+                cuts.push(self.items.len() - 1);
+            }
             for b in cuts {
                 if b == 0 || b >= self.items.len() {
                     continue;
@@ -1988,6 +2023,7 @@ impl Dock {
                     }
                     Kind::System => self.draw_system(&rt, &brush, rect, k),
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
+                    Kind::Actualizar => self.draw_actualizar(&rt, &brush, rect, k),
                     Kind::Media => self.draw_media_tile(&dc, &brush, rect, k),
                     Kind::Tray => self.draw_tray_tile(&dc, &brush, rect, k),
                 }
@@ -2112,6 +2148,26 @@ impl Dock {
         let fill = |p: f32| if p >= 85.0 { hex(0xFF6B6B, 1.0) } else { ink(0.95) };
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, outer, w, self.cpu_pct, track, fill(self.cpu_pct));
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, inner, w, self.ram.pct, track, fill(self.ram.pct));
+    }
+
+    /// Botón de actualizar: círculo azul con la flecha de descarga (rojo si falló, tenue mientras
+    /// descarga).
+    fn draw_actualizar(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        use crate::actualizar::Estado;
+        let s = self.scale_dpi * k;
+        let (c, a, g) = match &self.act {
+            Estado::Error(_) => (0xFF453A, 1.0, '\u{E72C}'),
+            Estado::Descargando(_) => (0x0A84FF, 0.45, '\u{E896}'),
+            _ => (0x0A84FF, 1.0, '\u{E896}'),
+        };
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let rad = 14.0 * s;
+        unsafe {
+            brush.SetColor(&hex(c, a));
+            rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rad, radiusY: rad }, brush);
+            brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+        }
+        self.glyph(rt, brush, g, D2D_RECT_F { left: cx - rad, top: cy - rad, right: cx + rad, bottom: cy + rad }, 14.0 * s);
     }
 
     fn draw_clock(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
@@ -3612,6 +3668,10 @@ impl Dock {
             Kind::Clock => {
                 e.push(Entry::Header(self.clock.long_date.clone()));
                 e.push(item(CMD_CALENDAR, "Calendario y notificaciones"));
+            }
+            Kind::Actualizar => {
+                e.push(Entry::Header("Versión nueva de liquid-shell".into()));
+                e.push(item(CMD_SETTINGS, "Ver novedades"));
             }
         }
         if it.kind != Kind::App {
