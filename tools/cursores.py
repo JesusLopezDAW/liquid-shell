@@ -126,14 +126,15 @@ def hand_layers():
 
 
 def ibeam_sdf(x, y):
-    stem = sd_rrect(x, y, 15.3, 5.0, 16.7, 27.0, 0.6)
+    stem = sd_rrect(x, y, 15.1, 5.0, 16.9, 27.0, 0.7)
     top = sd_rrect(x, y, 12.2, 3.6, 19.8, 5.2, 0.8)
     bot = sd_rrect(x, y, 12.2, 26.8, 19.8, 28.4, 0.8)
     return min(stem, top, bot)
 
 
 def ibeam_layers():
-    return shape_layers(ibeam_sdf, (0.02, 0.02, 0.02), (1, 1, 1), 1.0, shadow=False)
+    # Borde blanco ancho y sombra: con 1 px casi no se veía sobre fondos oscuros (VS Code).
+    return shape_layers(ibeam_sdf, (0.02, 0.02, 0.02), (1, 1, 1), 1.7, shadow=True)
 
 
 def hsv(h, s, v):
