@@ -51,9 +51,25 @@ impl Pinned {
     pub fn matches(&self, key: &AppKey) -> bool {
         match key {
             AppKey::Aumid(a) => self.aumid.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(a)),
-            AppKey::Exe(e) => self.target_exe.as_deref().is_some_and(|x| x == e),
+            AppKey::Exe(e) => self.target_exe.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(e) || squirrel(x, e)),
         }
     }
+}
+
+/// Apps instaladas con Squirrel (Discord, Slack, Teams clásico...): el acceso fijado apunta a
+/// `<carpeta>\Discord.exe`, que solo lanza la versión real `<carpeta>\app-1.0.9273\Discord.exe`.
+/// Son la misma app aunque las rutas no coincidan.
+fn squirrel(fijado: &str, ventana: &str) -> bool {
+    use std::path::Path;
+    let (f, v) = (Path::new(fijado), Path::new(ventana));
+    let nombre = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let Some(app_dir) = v.parent() else { return false };
+    let es_version = app_dir.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("app-"));
+    let misma_carpeta = match (app_dir.parent(), f.parent()) {
+        (Some(a), Some(b)) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+        _ => false,
+    };
+    es_version && misma_carpeta && nombre(f) == nombre(v)
 }
 
 #[derive(Clone, Debug)]
