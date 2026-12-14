@@ -29,6 +29,22 @@
 - `tools/empaquetar.ps1` → `dist\liquid-shell-setup.exe`. `instalar.ps1` compila desde el código y abre el instalador.
 - Icono propio (`tools/icono.py` → `assets/icono.ico`) en ambos ejecutables.
 
+## Hecho (v0.2.0 – v0.2.8, 14-15 diciembre 2026)
+
+- **Varias pantallas**: dock e isla por pantalla (`Pantalla` en `src/dock.rs`, se intercambia con `usar`); el dock se esconde en todas a la vez; Configuración › Pantallas (Todas / Principal / Pantalla N). Avisos solo en la isla principal.
+- **Pantalla completa**: juegos en exclusiva y en ventana sin bordes; con un juego abierto (aunque esté detrás) liquid-shell oculta todas sus ventanas (`modo_juego`), porque el cristal hacía ir el ratón a tirones.
+- **Animaciones de Mac** en el dock (rebote al abrir, iconos que crecen y se deslizan) y al cerrar apps de la bandeja (se encogen y se desvanecen).
+- **Actualizaciones automáticas** (`src/actualizar.rs`): GitHub Releases al minuto de arrancar y cada 6 h, aviso con botón en la isla, tarjeta en Configuración y botón de cristal en el dock; el instalador acepta `--actualizar`, se lanza fuera de la tarea programada y un `cmd` vigila para volver a arrancar liquid-shell. Diario en `%TEMP%\liquid-shell-instalacion.log`. Diagnóstico: `liquid-shell --version-json archivo`.
+- Arreglos: Discord (apps de Squirrel) ya no sale dos veces; el menú Inicio no añade iconos; el panel de la bandeja no se cierra bajo el menú de clic derecho; "Toda la semana" vuelve al día actual; el reloj abre y cierra el calendario (Win+N); cursor de texto visible en fondos oscuros; liquid-shell y el instalador ya no fallan al cerrarse (salen con `TerminateProcess`); traer ventanas sin `AttachThreadInput`, sin teclas simuladas y sin el modo Alt+Tab (dejaban el cursor invisible); isla con "+N" si trabajan varias sesiones de Claude.
+
+## Pendiente (para la próxima sesión, en orden)
+
+1. Comprobar con Jesus la 0.2.8: actualización con el botón de principio a fin y el cursor en la segunda pantalla al traer Chrome minimizado.
+2. **Menú de clic derecho de las apps** del dock más parecido al de Windows (le gusta más el de Windows).
+3. **Botón de Windows personalizado**: icono propio en el dock y, al pulsarlo, un panel nuestro con el widget que elija (falta que diga qué quiere dentro).
+4. **Codex en la isla** junto a Claude (sus sesiones están en `~/.codex/sessions`), con aviso de "ha terminado".
+5. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
+6. Medir el consumo con calma tras todo lo nuevo (esta noche: ~64-67 MB y 0,2-0,5 % de CPU).
 ## Próximas tareas
 
 1. ~~Panel de Configuración~~ (hecho: `src/dock/ajustes.rs`; elementos, isla con ventanas maximizadas, cuenta de Claude, tema claro/oscuro/automático, consumo y medidor de memoria, CPU y GPU). Se abre con la rueda del centro de control, el menú de los widgets o `liquid-shell --ajustes`.
