@@ -386,6 +386,9 @@ pub struct Dock {
     pub act_shared: crate::actualizar::Shared,
     act: crate::actualizar::Estado,
     act_avisada: String,
+    /// Bandeja: iconos que se están yendo (dueño, uid, avance) y la lista que queda al acabar.
+    tray_saliendo: Vec<(isize, u32, f32)>,
+    tray_pendiente: Option<Vec<TrayIcon>>,
     /// Animaciones de Mac: iconos que rebotan al abrir su app y los que acaban de aparecer.
     bounce: HashMap<String, Instant>,
     appear: HashMap<String, f32>,
@@ -523,6 +526,8 @@ impl Dock {
             act_shared: Default::default(),
             act: Default::default(),
             act_avisada: String::new(),
+            tray_saliendo: Vec::new(),
+            tray_pendiente: None,
             bounce: HashMap::new(),
             appear: HashMap::new(),
         };
@@ -890,6 +895,35 @@ impl Dock {
 
     pub fn tray_updated(&mut self) {
         let icons = tray::icons();
+        // Con el panel de la bandeja a la vista, la app que se cierra no desaparece de golpe:
+        // su icono se encoge y se desvanece (0,3 s) y luego se recoloca el resto.
+        let anim = self.cfg.animaciones && self.panel.visible() && self.panel_kind == Some(PanelKind::Tray);
+        if anim {
+            let fuera: Vec<(isize, u32)> = self
+                .tray
+                .iter()
+                .filter(|o| !icons.iter().any(|n| n.owner == o.owner && n.uid == o.uid))
+                .map(|o| (o.owner.0 as isize, o.uid))
+                .collect();
+            for (o, u) in fuera {
+                if !self.tray_saliendo.iter().any(|s| s.0 == o && s.1 == u) {
+                    self.tray_saliendo.push((o, u, 0.0));
+                }
+            }
+            if !self.tray_saliendo.is_empty() {
+                self.tray_pendiente = Some(icons);
+                self.anim_last = Instant::now();
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_PANEL_ANIM, 8, None);
+                }
+                return;
+            }
+        }
+        self.aplicar_bandeja(icons);
+    }
+
+    fn aplicar_bandeja(&mut self, icons: Vec<TrayIcon>) {
+        self.tray_saliendo.clear();
         let changed_presence = icons.is_empty() != self.tray.is_empty();
         let gens: Vec<u64> = icons.iter().map(|i| i.icon_gen).collect();
         self.tray_bmps.retain(|g, _| gens.contains(g));
@@ -2323,12 +2357,24 @@ impl Dock {
         let dt = self.anim_last.elapsed().as_secs_f32().min(0.05);
         self.anim_last = Instant::now();
         self.panel_anim = (self.panel_anim + dt / 0.6).min(1.0);
+        // Iconos de la bandeja que se van: al terminar, se pone la lista nueva.
+        if !self.tray_saliendo.is_empty() {
+            for s in self.tray_saliendo.iter_mut() {
+                s.2 = (s.2 + dt / 0.3).min(1.0);
+            }
+            if self.tray_saliendo.iter().all(|s| s.2 >= 1.0) || !self.panel.visible() {
+                let nuevos = self.tray_pendiente.take().unwrap_or_else(tray::icons);
+                self.aplicar_bandeja(nuevos);
+            } else if self.panel_kind == Some(PanelKind::Tray) {
+                self.draw_panel();
+            }
+        }
         self.detail_anim = (self.detail_anim + dt / 0.45).min(1.0);
         let switching = self.switches_step(dt);
         if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Settings)) {
             self.draw_panel();
         }
-        if (self.panel_anim >= 1.0 && self.detail_anim >= 1.0 && !switching) || !self.panel.visible() {
+        if (self.panel_anim >= 1.0 && self.detail_anim >= 1.0 && !switching && self.tray_saliendo.is_empty()) || !self.panel.visible() {
             self.panel_anim = 1.0;
             self.detail_anim = 1.0;
             unsafe {
@@ -3135,16 +3181,22 @@ impl Dock {
             for (n, ic) in icons.iter().enumerate() {
                 let (col, row) = (n % TRAY_COLS, n / TRAY_COLS);
                 let cr = D2D_RECT_F { left: gx + col as f32 * cell + 3.0 * s, top: gy + row as f32 * cell + 3.0 * s, right: gx + (col + 1) as f32 * cell - 3.0 * s, bottom: gy + (row + 1) as f32 * cell - 3.0 * s };
-                self.hits.push((cr, Hit::Tray(n)));
-                if self.panel_hover == Some(Hit::Tray(n)) {
+                let saliendo = self.tray_saliendo.iter().find(|s| s.0 == ic.owner.0 as isize && s.1 == ic.uid).map(|s| s.2);
+                if saliendo.is_none() {
+                    self.hits.push((cr, Hit::Tray(n)));
+                }
+                if saliendo.is_none() && self.panel_hover == Some(Hit::Tray(n)) {
                     brush.SetColor(&ink(0.14));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cr, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
                 }
                 if let Some(b) = self.tray_bitmap(&rt, ic) {
                     let c = ((cr.left + cr.right) / 2.0, (cr.top + cr.bottom) / 2.0);
-                    let hh = 10.0 * s;
-                    let ir = snap(D2D_RECT_F { left: c.0 - hh, top: c.1 - hh, right: c.0 + hh, bottom: c.1 + hh });
-                    dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    // Saliendo: se encoge hasta la mitad y se desvanece.
+                    let p = saliendo.map(ease_out).unwrap_or(0.0);
+                    let hh = 10.0 * s * (1.0 - 0.5 * p);
+                    let r = D2D_RECT_F { left: c.0 - hh, top: c.1 - hh, right: c.0 + hh, bottom: c.1 + hh };
+                    let ir = if saliendo.is_some() { r } else { snap(r) };
+                    dc.DrawBitmap(&b, Some(&ir), 1.0 - p, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                 }
             }
             if icons.is_empty() {

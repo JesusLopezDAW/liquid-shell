@@ -1064,7 +1064,12 @@ impl Dock {
                 a.right = r.left - 14.0 * s;
             }
             self.spinner(rt, brush, a.left + 18.0 * s, cy, 5.5 * s, alpha);
-            let name = if w.project.is_empty() { "Claude".to_string() } else { format!("Claude · {}", w.project) };
+            // Varias sesiones trabajando a la vez: la más reciente y cuántas más hay ("+2").
+            let otras = self.activity.sessions.iter().filter(|s| s.working).count().saturating_sub(1);
+            let mut name = if w.project.is_empty() { "Claude".to_string() } else { format!("Claude · {}", w.project) };
+            if otras > 0 {
+                name = format!("{name}  +{otras}");
+            }
             self.i_text(rt, brush, &name, D2D_RECT_F { left: a.left + 32.0 * s, right: a.right - 56.0 * s, ..a }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             let secs = self.island.working_since.get(&w.id).map(|t| t.elapsed()).unwrap_or_default();
             self.i_text(rt, brush, &fmt_left(secs), D2D_RECT_F { left: a.right - 60.0 * s, right: a.right - 14.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, hex(0xE8825A, alpha));
