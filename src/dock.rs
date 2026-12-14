@@ -617,6 +617,7 @@ impl Dock {
                 self.layout();
             } else if repintar && j != base {
                 self.usar(j);
+                self.sync_region(); // un icono que rebota sobresale de la cápsula
                 self.invalidate();
             }
         }
@@ -1759,6 +1760,11 @@ impl Dock {
         self.last_tick = now;
         let mut moving = false;
 
+        // Rebote e iconos nuevos son comunes: las demás pantallas los pintan en cada paso
+        // (también el último, para que no se queden a medias).
+        if !self.bounce.is_empty() || !self.appear.is_empty() {
+            self.repintar = true;
+        }
         if !self.bounce.is_empty() {
             self.bounce.retain(|_, t0| t0.elapsed().as_secs_f32() < BOUNCE_SECS);
             moving |= !self.bounce.is_empty();
