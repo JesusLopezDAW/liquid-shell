@@ -1548,7 +1548,8 @@ impl Dock {
             Kind::Media => return self.open_panel(PanelKind::Media, i),
             Kind::Tray => return self.open_panel(PanelKind::Tray, i),
             Kind::System => return apps::launch("taskmgr.exe"),
-            Kind::Clock => return apps::launch("ms-actioncenter:"),
+            // Win+N abre y cierra el calendario y las notificaciones: pulsar otra vez el reloj lo cierra.
+            Kind::Clock => return apps::hotkey(&[VK_LWIN, VK_N]),
             Kind::Actualizar => return self.settings_action(Hit::Actualizar),
             Kind::App => {}
         }
@@ -2286,11 +2287,7 @@ impl Dock {
         self.panel.show(x, y, w, h, PANEL_RADIUS * s);
         if kind == PanelKind::Claude {
             // Por defecto, el tramo en curso de la semana del plan (o hoy).
-            self.sel_day = self
-                .claude
-                .as_ref()
-                .and_then(|u| u.plan_days.iter().position(|d| d.current))
-                .unwrap_or(6);
+            self.sel_day = self.dia_actual();
             self.panel_anim = 0.0;
             self.detail_anim = 0.0;
             self.panel_anim_start();
@@ -2301,6 +2298,11 @@ impl Dock {
                 SetTimer(Some(self.hwnd), TIMER_MEDIA, 1000, None);
             }
         }
+    }
+
+    /// El tramo en curso de la semana del plan (o hoy).
+    fn dia_actual(&self) -> usize {
+        self.claude.as_ref().and_then(|u| u.plan_days.iter().position(|d| d.current)).unwrap_or(6)
     }
 
     fn panel_anim_start(&mut self) {
@@ -3330,6 +3332,8 @@ impl Dock {
                 apps::hotkey(&[VK_LWIN, windows::Win32::UI::Input::KeyboardAndMouse::VK_LSHIFT, windows::Win32::UI::Input::KeyboardAndMouse::VK_S]);
             }
             Hit::Day(i) => {
+                // "Toda la semana" pulsado otra vez: vuelve al día en curso.
+                let i = if i == 7 && self.sel_day == 7 { self.dia_actual() } else { i };
                 if i != self.sel_day {
                     self.sel_day = i;
                     self.detail_anim = 0.0;
@@ -3723,7 +3727,7 @@ impl Dock {
             CMD_CLAUDE_WEB => apps::launch("https://claude.ai/settings/usage"),
             CMD_TASKMGR => apps::launch("taskmgr.exe"),
             CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
-            CMD_CALENDAR => apps::launch("ms-actioncenter:"),
+            CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
             CMD_NEW => {
                 let it = &self.items[i];
                 let target = it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone());
