@@ -76,6 +76,9 @@ const MAG_MAX: f32 = 1.55; // escala del icono bajo el ratón
 const MAG_RANGE: f32 = 2.4 * (ICON + GAP); // distancia a la que deja de notarse
 const HEAD: f32 = (MAG_MAX - 1.0) * ICON + 6.0; // sitio libre encima de la cápsula
 const EXTRA_W: f32 = 72.0; // sitio libre a los lados (se reparte entre los dos)
+// Rebote al abrir una app (hasta que sale su ventana o pasa este tiempo)
+const BOUNCE_SECS: f32 = 3.0;
+const BOUNCE_H: f32 = 14.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)] // Media: la música vive ahora en la isla
@@ -373,6 +376,9 @@ pub struct Dock {
     menu_jumps: Vec<crate::jumplist::JItem>,
     menu_app: String,
     menu_x: i32,
+    /// Animaciones de Mac: iconos que rebotan al abrir su app y los que acaban de aparecer.
+    bounce: HashMap<String, Instant>,
+    appear: HashMap<String, f32>,
 }
 
 impl Dock {
@@ -503,6 +509,8 @@ impl Dock {
             menu_jumps: Vec::new(),
             menu_app: String::new(),
             menu_x: 0,
+            bounce: HashMap::new(),
+            appear: HashMap::new(),
         };
         dock.refresh_windows();
         unsafe {
@@ -979,9 +987,59 @@ impl Dock {
             items.push(Item::widget(Kind::Tray));
         }
         items.push(Item::widget(Kind::Clock));
+        // Animaciones de Mac: los iconos que siguen se deslizan a su nuevo sitio y los nuevos crecen.
+        let anim = self.cfg.animaciones && !self.items.is_empty();
+        let s = self.scale_dpi.max(0.1);
+        let old: Vec<(String, f32)> = if anim {
+            let cap = self.capsule_rect().left as f32 / s;
+            (0..self.items.len()).filter(|&i| self.items[i].kind == Kind::App).map(|i| (item_key(&self.items[i]), cap + self.base_center(i))).collect()
+        } else {
+            Vec::new()
+        };
+        // Deja de rebotar el icono cuya app ya tiene ventana.
+        for it in items.iter().filter(|it| !it.windows.is_empty()) {
+            self.bounce.remove(&item_key(it));
+        }
         self.items = items;
         self.items_gen = self.items_gen.wrapping_add(1);
         self.layout();
+        if anim {
+            let cap = self.capsule_rect().left as f32 / s;
+            let mut moved = false;
+            for i in 0..self.app_count() {
+                let key = item_key(&self.items[i]);
+                match old.iter().find(|(k, _)| *k == key) {
+                    Some((_, x)) => {
+                        let d = x - (cap + self.base_center(i));
+                        if d.abs() > 0.5 {
+                            *self.slide.entry(key).or_insert(0.0) += d;
+                            moved = true;
+                        }
+                    }
+                    None => {
+                        self.appear.insert(key, 0.0);
+                        moved = true;
+                    }
+                }
+            }
+            if moved {
+                self.start_anim();
+            }
+        }
+    }
+
+    /// Cuánto sube ahora el icono que rebota al abrir su app (lógicos), como en macOS.
+    fn bounce_offset(&self, key: &str) -> f32 {
+        let Some(t0) = self.bounce.get(key) else { return 0.0 };
+        let t = t0.elapsed().as_secs_f32();
+        if t > BOUNCE_SECS {
+            return 0.0;
+        }
+        // Saltos de 0,6 s: subida rápida y caída con gravedad; el último, algo más bajo.
+        let phase = (t % 0.6) / 0.6;
+        let h = 4.0 * phase * (1.0 - phase); // parábola 0 → 1 → 0
+        let fade = if t > BOUNCE_SECS - 0.6 { 0.6 } else { 1.0 };
+        BOUNCE_H * h * fade
     }
 
     /// Apps del grupo principal (las de Productividad van aparte).
@@ -1120,7 +1178,7 @@ impl Dock {
 
     /// En reposo la ventana se recorta a la cápsula; con el ratón encima ocupa todo su hueco.
     fn sync_region(&mut self) {
-        let want_full = self.mag > 0.001 || self.inside;
+        let want_full = self.mag > 0.001 || self.inside || !self.bounce.is_empty();
         if want_full == self.full_region && want_full {
             return;
         }
@@ -1467,6 +1525,11 @@ impl Dock {
                 None => item.icon_source.clone(),
             };
             apps::launch(&target);
+            if self.cfg.animaciones {
+                let key = item_key(&self.items[i]);
+                self.bounce.insert(key, Instant::now());
+                self.start_anim();
+            }
             return;
         }
         let fg = self.foreground;
@@ -1696,8 +1759,19 @@ impl Dock {
         self.last_tick = now;
         let mut moving = false;
 
+        if !self.bounce.is_empty() {
+            self.bounce.retain(|_, t0| t0.elapsed().as_secs_f32() < BOUNCE_SECS);
+            moving |= !self.bounce.is_empty();
+        }
+        if !self.appear.is_empty() {
+            for v in self.appear.values_mut() {
+                *v = (*v + dt / 0.35).min(1.0);
+            }
+            self.appear.retain(|_, v| *v < 1.0);
+            moving = true;
+        }
         if !self.slide.is_empty() {
-            let k = (-dt * 16.0).exp();
+            let k = (-dt * 12.0).exp();
             for v in self.slide.values_mut() {
                 *v *= k;
             }
@@ -1849,11 +1923,15 @@ impl Dock {
             for i in seq {
                 let kind = self.items[i].kind;
                 let pressed = if self.pressed == Some(i) { 0.92 } else { 1.0 };
-                let k = fr.scales[i] * pressed;
+                let key = item_key(&self.items[i]);
+                // Icono nuevo: crece desde nada con una curva suave.
+                let grow = self.appear.get(&key).map(|v| ease_out(*v)).unwrap_or(1.0);
+                let k = fr.scales[i] * pressed * grow;
                 let cx = fr.centers[i] * s;
                 let px = ICON * s * k;
-                // Los elementos crecen hacia arriba desde su base, como en macOS.
-                let bottom = icon_bottom - ICON * s * fr.scales[i] * (1.0 - pressed) / 2.0;
+                // Los elementos crecen hacia arriba desde su base, como en macOS (y rebotan al abrirse).
+                let lift = self.bounce_offset(&key) * s;
+                let bottom = icon_bottom - ICON * s * fr.scales[i] * (1.0 - pressed) / 2.0 - lift;
                 let rect = D2D_RECT_F { left: cx - px / 2.0, top: bottom - px, right: cx + px / 2.0, bottom };
                 match kind {
                     Kind::App => {
