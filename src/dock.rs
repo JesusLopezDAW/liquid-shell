@@ -1595,6 +1595,25 @@ impl Dock {
         (windows_dice && cubre) || (cubre && (!resizable || !zoomed))
     }
 
+    /// ¿Hay un juego (o vídeo) a pantalla completa abierto y sin minimizar en alguna pantalla,
+    /// aunque no sea la ventana activa? Una app que cubre una pantalla entera sin ser una
+    /// ventana maximizada normal.
+    fn juego_abierto(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+        let mut mons = vec![self.mon];
+        mons.extend(self.pantallas.iter().flatten().map(|p| p.mon));
+        self.windows.iter().any(|w| unsafe {
+            let h = w.hwnd;
+            let mut r = RECT::default();
+            if IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+                return false;
+            }
+            let resizable = GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+            let completa = !resizable || !IsZoomed(h).as_bool();
+            completa && mons.iter().any(|m| r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom)
+        })
+    }
+
     /// La app que está más arriba en esta pantalla (sin minimizar), recorriendo el orden Z.
     fn ventana_arriba(&self) -> HWND {
         use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
@@ -1631,8 +1650,12 @@ impl Dock {
         let ocultar = estados.iter().any(|e| e.0) && !estados.iter().any(|e| e.1);
         let fullscreen = estados.iter().any(|e| e.3);
         let tapado = estados.iter().any(|e| e.2) || isla_escondida;
-        if fullscreen != self.modo_juego {
-            self.modo_juego = fullscreen;
+        // Un juego abierto detrás de otra ventana sigue usando la GPU a tope: con las ventanas de
+        // cristal encima, el ratón va a tirones en las otras pantallas. Mientras esté abierto (sin
+        // minimizar), liquid-shell se aparta del todo.
+        let juego = fullscreen || self.juego_abierto();
+        if juego != self.modo_juego {
+            self.modo_juego = juego;
             self.tip.hide();
             crate::preview::hide();
             // Al ocultar o volver, cada pantalla recoloca (o esconde) su dock y su isla.
