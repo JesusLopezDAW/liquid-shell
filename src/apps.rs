@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    GetWindowTextW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync,
+    GetWindowTextW, SW_MINIMIZE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
     SwitchToThisWindow,
     WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -453,25 +453,24 @@ pub fn hotkey(keys: &[VIRTUAL_KEY]) {
 /// Lleva una ventana al frente de forma fiable (Windows limita `SetForegroundWindow`).
 pub fn focus(hwnd: HWND) {
     unsafe {
+        // Minimizada: se restaura como lo hace la barra de tareas (SC_RESTORE, sin esperar) y se
+        // trae al frente. El clic en el dock es entrada nuestra, así que Windows nos deja dar el
+        // foco: si SetForegroundWindow dice que sí, no hace falta nada más.
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            if IsIconic(hwnd).as_bool() {
-                SwitchToThisWindow(hwnd, true);
-                return;
-            }
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd),
+                windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND,
+                windows::Win32::Foundation::WPARAM(windows::Win32::UI::WindowsAndMessaging::SC_RESTORE as usize),
+                Default::default(),
+            );
         }
-        let _ = SetForegroundWindow(hwnd);
-        if wait_foreground(hwnd) {
+        if SetForegroundWindow(hwnd).as_bool() || wait_foreground(hwnd) {
             return;
         }
-        // Sin AttachThreadInput: unir nuestra entrada a la de otra app comparte también el estado
-        // del cursor, y la app que recibía el foco (VS Code, en otra pantalla) se quedaba con el
-        // cursor invisible.
-        // Tampoco se simulan teclas (Alt, Ctrl): con "Ocultar el puntero mientras se escribe" Windows
-        // escondía el cursor en la app que recibía el foco.
-        // Ventanas de administrador (Administrador de tareas...): Windows bloquea ShowWindow
-        // desde un programa normal, pero sí deja traerlas y restaurarlas con SwitchToThisWindow.
-        SwitchToThisWindow(hwnd, true);
+        // Último recurso (ventanas de administrador, como el Administrador de tareas). Sin el modo
+        // Alt+Tab (`false`): ese modo dejaba el cursor invisible en la otra pantalla hasta hacer clic.
+        // Tampoco se usa AttachThreadInput ni se simulan teclas: ambos escondían el cursor.
+        SwitchToThisWindow(hwnd, false);
     }
 }
 
