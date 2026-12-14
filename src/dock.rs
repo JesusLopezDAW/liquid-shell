@@ -277,6 +277,10 @@ pub struct Dock {
     fs_cache: (Instant, bool),
     /// Hay una comprobación de ventanas programada (agrupa ráfagas de eventos).
     pub overlap_pendiente: bool,
+    /// Hay un juego (o vídeo) a pantalla completa: todas las ventanas de liquid-shell se ocultan
+    /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
+    /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
+    modo_juego: bool,
     pub own_pid: u32,
     pinned: Vec<Pinned>,
     windows: Vec<AppWindow>,
@@ -422,6 +426,7 @@ impl Dock {
             fs_visto: None,
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
             overlap_pendiente: false,
+            modo_juego: false,
             own_pid,
             pinned: crate::config::load_pins(),
             windows: Vec::new(),
@@ -1079,8 +1084,8 @@ impl Dock {
         if self.pressed.is_some_and(|h| h >= self.items.len()) {
             self.pressed = None;
         }
-        if !self.con_dock {
-            // Pantalla solo con isla: su ventana del dock queda escondida.
+        if !self.con_dock || self.modo_juego {
+            // Pantalla solo con isla, o un juego delante: su ventana del dock queda escondida.
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
             }
@@ -1562,6 +1567,16 @@ impl Dock {
         let ocultar = estados.iter().any(|e| e.0) && !estados.iter().any(|e| e.1);
         let fullscreen = estados.iter().any(|e| e.3);
         let tapado = estados.iter().any(|e| e.2) || isla_escondida;
+        if fullscreen != self.modo_juego {
+            self.modo_juego = fullscreen;
+            self.tip.hide();
+            crate::preview::hide();
+            // Al ocultar o volver, cada pantalla recoloca (o esconde) su dock y su isla.
+            self.en_todas(|d| {
+                d.layout();
+                d.island_layout();
+            });
+        }
         // Un solo temporizador vigila el borde: el del primer dock visible.
         self.en_todas(|d| {
             let vigila = vigia == Some(d.cur);

@@ -805,6 +805,13 @@ impl Dock {
     }
 
     pub fn island_layout(&mut self) {
+        if self.modo_juego {
+            // Juego a pantalla completa: la isla se oculta del todo (ver `modo_juego`).
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(self.island.hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+            }
+            return;
+        }
         let s = self.scale_dpi;
         let mon = self.monitor_rect();
         let w = (WIN_W * s).round() as i32;
