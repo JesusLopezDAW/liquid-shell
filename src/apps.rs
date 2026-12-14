@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{
     IShellItem2, IShellLinkW, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     GetWindowTextW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, ShowWindowAsync,
@@ -483,18 +483,9 @@ pub fn focus(hwnd: HWND) {
         if wait_foreground(hwnd) {
             return;
         }
-        let fg = GetForegroundWindow();
-        let fg_thread = GetWindowThreadProcessId(fg, None);
-        let me = GetCurrentThreadId();
-        if fg_thread != 0 && fg_thread != me {
-            let _ = AttachThreadInput(me, fg_thread, true);
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = AttachThreadInput(me, fg_thread, false);
-        }
-        if wait_foreground(hwnd) {
-            return;
-        }
+        // Sin AttachThreadInput: unir nuestra entrada a la de otra app comparte también el estado
+        // del cursor, y la app que recibía el foco (VS Code, en otra pantalla) se quedaba con el
+        // cursor invisible.
         // Pulsar Alt y luego Ctrl desbloquea SetForegroundWindow sin dejar la otra app en modo menú.
         tap_keys(&[VK_MENU, VK_CONTROL]);
         let _ = SetForegroundWindow(hwnd);

@@ -123,9 +123,25 @@ pub fn instalar(hwnd: HWND, shared: Shared, n: Nueva) {
             return fin(Estado::Error("No se pudo guardar el instalador en la carpeta temporal.".into()));
         }
         // `--actualizar`: el instalador empieza solo, sin esperar a que pulses su botón.
-        let ok = std::process::Command::new(&dest).arg("--actualizar").spawn().is_ok();
+        let ok = abrir_instalador(&dest);
         fin(if ok { Estado::Disponible(n) } else { Estado::Error("Se descargó, pero Windows no dejó abrir el instalador.".into()) });
     });
+}
+
+/// Abre el instalador fuera de liquid-shell. liquid-shell arranca con una tarea programada, y
+/// Windows mete todo lo que lanza en el mismo "trabajo": al cerrar liquid-shell para sustituirlo,
+/// se llevaba por delante al instalador a medias (y quedaba la barra de Windows). Se lanza
+/// separado del trabajo y, si Windows no lo deja, a través del Explorador (pide permiso con UAC).
+fn abrir_instalador(dest: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let suelto = std::process::Command::new(dest).arg("--actualizar").creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS).spawn();
+    if suelto.is_ok() {
+        return true;
+    }
+    crate::apps::launch_with(&dest.to_string_lossy(), "--actualizar");
+    true
 }
 
 /// "Reintentar" tras un error: vuelve a preguntar a GitHub en otro hilo.
