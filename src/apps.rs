@@ -195,6 +195,11 @@ pub fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
             || class == "WorkerW"
             || class == "Shell_TrayWnd"
             || class == "Shell_SecondaryTrayWnd"
+            // Menú Inicio, Búsqueda, centro de notificaciones, teclado táctil...: ventanas propias
+            // de Windows que se muestran sin ser apps (las apps de la Store van en
+            // ApplicationFrameWindow). Sin esto, la tecla Windows añadía dos iconos al dock.
+            || class == "Windows.UI.Core.CoreWindow"
+            || class == "XamlExplorerHostIslandWindow"
         {
             return false;
         }
