@@ -1,0 +1,113 @@
+﻿# Prueba de arranque: abre liquid-shell con la barra de Windows a la vista, lo usa un poco (isla, menú,
+# minimizar y restaurar desde el dock) y guarda capturas y el consumo. Falla si el programa se cierra.
+#   .\tools\probar-arranque.ps1 -Salida capturas
+# Pensada para GitHub Actions. En un PC, cierra antes la versión instalada: mueve el ratón y hace clics.
+param([string]$Salida = 'capturas', [string]$Exe = 'target\release\liquid-shell.exe')
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Salida | Out-Null
+$Salida = (Resolve-Path $Salida).Path
+$Exe = (Resolve-Path $Exe).Path
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class W {
+  public struct R { public int L, T, Rr, B; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+"@
+[W]::SetProcessDPIAware() | Out-Null
+
+function Captura($nombre) {
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($img)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $img.Save((Join-Path $Salida "$nombre.png")); $g.Dispose(); $img.Dispose()
+}
+function Mover($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; [W]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(1, 1, 0, 0, [IntPtr]::Zero) }
+function Clic($abajo, $arriba) { [W]::mouse_event($abajo, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event($arriba, 0, 0, 0, [IntPtr]::Zero) }
+function Ventanas($procId) {
+    $script:lista = @()
+    [W]::EnumWindows({ param($h, $l) $q = 0; [W]::GetWindowThreadProcessId($h, [ref]$q) | Out-Null
+        if ($q -eq $procId) { $s = New-Object System.Text.StringBuilder 200; [W]::GetClassName($h, $s, 200) | Out-Null; $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+            $script:lista += [pscustomobject]@{ H = $h; Clase = "$s"; Vis = [W]::IsWindowVisible($h); L = $r.L; T = $r.T; R = $r.Rr; B = $r.B } }
+        $true }, [IntPtr]::Zero) | Out-Null
+    $script:lista
+}
+$p = $null
+function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $paso (código $($p.ExitCode))" } }
+
+$pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$cx = $pant.Width / 2
+Captura '0-antes'
+$bloc = Start-Process charmap.exe -PassThru
+Start-Sleep 3
+$p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
+Start-Sleep 8
+Vivo 'arranque'
+Ventanas $p.Id | Format-Table -AutoSize | Out-String -Width 200 | Tee-Object (Join-Path $Salida 'ventanas.txt')
+Mover ($pant.Width - 40) ($pant.Height / 3)
+Start-Sleep 1
+Captura '1-reposo'
+
+# Consumo en reposo durante 20 s
+$p.Refresh(); $c0 = $p.TotalProcessorTime.TotalMilliseconds
+Start-Sleep 20
+$p.Refresh(); $cpu = ($p.TotalProcessorTime.TotalMilliseconds - $c0) / 200
+"RAM privada {0:N1} MB | CPU en reposo {1:N2} % de un núcleo" -f ($p.PrivateMemorySize64 / 1MB), $cpu | Tee-Object (Join-Path $Salida 'consumo.txt')
+
+# Isla abierta al pasar el ratón
+Mover $cx 12; Start-Sleep 2; Captura '2-isla'
+Mover ($pant.Width - 40) ($pant.Height / 3); Start-Sleep 2
+Vivo 'isla'
+
+# El diario del cursor apunta en segundo plano lo que pasa durante los clics.
+$diario = Start-Process $Exe -ArgumentList '--cursor', (Join-Path $Salida 'cursor.txt') -PassThru
+
+# Recorre el dock buscando el icono de la app abierta: un clic la minimiza y otro la restaura.
+$dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+$app = (Get-Process -Id $bloc.Id).MainWindowHandle
+$resultado = 'no se encontró el dock'
+if ($dock) {
+    $y = $dock.B - 28
+    $resultado = 'no se encontró el icono'
+    [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
+    for ($x = $dock.L + 58; $x -lt $cx + 40; $x += 44) {
+        Mover $x $y; Start-Sleep -Milliseconds 700
+        if ($x -lt $dock.L + 70) { Captura '3-dock-raton' }
+        Clic 2 4; Start-Sleep -Milliseconds 1500
+        if (-not [W]::IsIconic($app)) {
+            $resultado = "restaurada desde el dock; delante: $([W]::GetForegroundWindow() -eq $app)"
+            Captura '4-restaurada'
+            Mover $x $y; Start-Sleep -Milliseconds 500
+            Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5-menu'
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
+            break
+        }
+    }
+}
+"Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
+Vivo 'dock'
+
+# Configuración
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'
+Vivo 'configuración'
+
+# Cierre limpio
+Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue
+Start-Process $Exe -ArgumentList '--quit' -Wait
+if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit' }
+Stop-Process -Id $bloc.Id -Force -ErrorAction SilentlyContinue
+Get-Content (Join-Path $Salida 'cursor.txt') -ErrorAction SilentlyContinue
+'Todo bien'

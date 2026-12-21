@@ -1,0 +1,53 @@
+# Compila y prueba cada cambio en un Windows de verdad, abre liquid-shell y guarda capturas.
+name: Comprobar
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comprobar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            instalador/target
+          key: cargo-${{ hashFiles('Cargo.lock', 'instalador/Cargo.lock') }}
+      - name: Avisos del compilador y de clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Pruebas
+        run: cargo test --release
+      - name: Compilar programa e instalador
+        shell: pwsh
+        run: |
+          .\tools\empaquetar.ps1
+          if (-not (Test-Path dist\liquid-shell-setup.exe)) { exit 1 }
+      - name: Abrir liquid-shell y hacer capturas
+        shell: pwsh
+        run: .\tools\probar-arranque.ps1 -Salida capturas
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: capturas
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liquid-shell-setup
+          path: dist/liquid-shell-setup.exe
+          retention-days: 14
