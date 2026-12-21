@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
-use windows::core::{HSTRING, w};
+use windows::core::w;
 use windows_numerics::Vector2;
 
 pub fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -45,6 +45,12 @@ pub fn ink(a: f32) -> D2D1_COLOR_F {
 /// Lo contrario de `ink`: texto oscuro sobre un botón blanco (o claro sobre uno negro).
 pub fn paper(a: f32) -> D2D1_COLOR_F {
     if is_light() { color(1.0, 1.0, 1.0, a) } else { color(0.07, 0.07, 0.09, a) }
+}
+
+/// Deja `v` entre `min` y `max`. Si no cabe (un panel más ancho que la pantalla), gana `min`:
+/// `i32::clamp` se detiene con un fallo en ese caso y cerraba liquid-shell.
+pub fn acotar(v: i32, min: i32, max: i32) -> i32 {
+    v.min(max).max(min)
 }
 
 pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
@@ -209,11 +215,6 @@ pub fn ring(
         let _ = sink.Close();
         rt.DrawGeometry(&geo, brush, width, stroke);
     }
-}
-
-#[allow(dead_code)]
-pub fn hs(s: &str) -> HSTRING {
-    HSTRING::from(s)
 }
 
 // ---------------------------------------------------------------------------------------------

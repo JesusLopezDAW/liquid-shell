@@ -14,6 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -191,12 +192,16 @@ pub(crate) fn https(method: &str, host: &str, path: &str, headers: &str, body: O
         let mut out = Vec::new();
         loop {
             let mut avail = 0u32;
-            if WinHttpQueryDataAvailable(r.0, &mut avail).is_err() || avail == 0 {
+            // Un corte a medias es un error: antes se daba por buena la respuesta incompleta (y un
+            // instalador a medio descargar se llegaba a abrir).
+            WinHttpQueryDataAvailable(r.0, &mut avail).map_err(|_| "se cortó la conexión".to_string())?;
+            if avail == 0 {
                 break;
             }
             let mut buf = vec![0u8; avail as usize];
             let mut read = 0u32;
-            if WinHttpReadData(r.0, buf.as_mut_ptr() as _, avail, &mut read).is_err() || read == 0 {
+            WinHttpReadData(r.0, buf.as_mut_ptr() as _, avail, &mut read).map_err(|_| "se cortó la conexión".to_string())?;
+            if read == 0 {
                 break;
             }
             out.extend_from_slice(&buf[..read as usize]);
@@ -209,12 +214,14 @@ pub(crate) fn https(method: &str, host: &str, path: &str, headers: &str, body: O
 // Transcripciones de Claude Code
 // ---------------------------------------------------------------------------------------------
 
+/// Un mensaje con su gasto. Hay decenas de miles en una semana, así que ocupa lo mínimo: el
+/// identificador es un resumen y los nombres se comparten.
 #[derive(Clone)]
 struct Rec {
-    key: Option<String>,
+    key: Option<u64>,
     ts: i64,
-    model: String,
-    project: String,
+    model: Arc<str>,
+    project: Arc<str>,
     inp: u64,
     out: u64,
     cache: u64,
@@ -224,6 +231,34 @@ struct Rec {
 struct FileCache {
     offset: u64,
     recs: Vec<Rec>,
+}
+
+/// Nombres de modelos y proyectos ya vistos, para no repetir cada uno miles de veces en memoria.
+#[derive(Default)]
+struct Nombres {
+    textos: HashSet<Arc<str>>,
+    /// Carpeta de transcripciones → (carpeta de trabajo → proyecto).
+    proyectos: HashMap<String, HashMap<String, Arc<str>>>,
+}
+
+impl Nombres {
+    fn texto(&mut self, t: &str) -> Arc<str> {
+        if let Some(a) = self.textos.get(t) {
+            return a.clone();
+        }
+        let a: Arc<str> = t.into();
+        self.textos.insert(a.clone());
+        a
+    }
+
+    fn proyecto(&mut self, cwd: &str, folder: &str) -> Arc<str> {
+        if let Some(p) = self.proyectos.get(folder).and_then(|m| m.get(cwd)) {
+            return p.clone();
+        }
+        let p = self.texto(&project_name(cwd, folder));
+        self.proyectos.entry(folder.to_string()).or_default().insert(cwd.to_string(), p.clone());
+        p
+    }
 }
 
 /// Nombre del proyecto: la carpeta en la que se abrió la sesión (Claude Code guarda cada proyecto
@@ -247,7 +282,7 @@ fn project_name(cwd: &str, folder: &str) -> String {
     folder.rsplit('-').next().filter(|s| !s.is_empty()).unwrap_or("?").to_string()
 }
 
-fn parse_line(line: &str, folder: &str) -> Option<Rec> {
+fn parse_line(line: &str, folder: &str, nombres: &mut Nombres) -> Option<Rec> {
     if !line.contains("\"usage\"") {
         return None;
     }
@@ -258,16 +293,23 @@ fn parse_line(line: &str, folder: &str) -> Option<Rec> {
     let num = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
     let id = msg.get("id").and_then(|x| x.as_str());
     let rq = o.get("requestId").and_then(|x| x.as_str());
-    let key = if id.is_none() && rq.is_none() { None } else { Some(format!("{}|{}", id.unwrap_or(""), rq.unwrap_or(""))) };
+    let key = if id.is_none() && rq.is_none() { None } else { Some(resumen(id.unwrap_or(""), rq.unwrap_or(""))) };
     Some(Rec {
         key,
         ts,
-        model: msg.get("model").and_then(|x| x.as_str()).unwrap_or("?").to_string(),
-        project: project_name(o.get("cwd").and_then(|x| x.as_str()).unwrap_or(""), folder),
+        model: nombres.texto(msg.get("model").and_then(|x| x.as_str()).unwrap_or("?")),
+        project: nombres.proyecto(o.get("cwd").and_then(|x| x.as_str()).unwrap_or(""), folder),
         inp: num("input_tokens"),
         out: num("output_tokens"),
         cache: num("cache_creation_input_tokens") + num("cache_read_input_tokens"),
     })
+}
+
+fn resumen(id: &str, rq: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (id, rq).hash(&mut h);
+    h.finish()
 }
 
 fn walk_jsonl(dir: &Path, cutoff: SystemTime, out: &mut Vec<(PathBuf, u64)>) {
@@ -294,15 +336,25 @@ pub struct Collector {
     /// Dónde se guardan los últimos límites buenos de esta cuenta.
     cache: PathBuf,
     files: HashMap<PathBuf, FileCache>,
+    nombres: Nombres,
     limits: Option<Value>,
     limits_at: Option<Instant>,
     limits_wait: u64,
     good: Option<Value>,
-    refresh_fail: Option<(Instant, String)>,
+    /// Última renovación rechazada: cuándo, el aviso y la fecha del archivo de sesión.
+    refresh_fail: Option<(Instant, String, Option<SystemTime>)>,
 }
 
 fn config_dir() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("liquid-shell")
+}
+
+/// Acceso guardado, si es distinto del que caducó y sigue siendo válido.
+fn token_nuevo(creds: &Value, caducado: &str) -> Option<String> {
+    let o = creds.get("claudeAiOauth")?;
+    let t = o.get("accessToken")?.as_str()?;
+    let vale = o.get("expiresAt").and_then(|e| e.as_f64()).is_none_or(|e| e / 1000.0 > (now() + 60) as f64);
+    (t != caducado && !t.is_empty() && vale).then(|| t.to_string())
 }
 
 impl Collector {
@@ -315,7 +367,7 @@ impl Collector {
     pub fn for_dir(dir: PathBuf, cache_name: &str) -> Self {
         let cache = config_dir().join(cache_name);
         let good = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok());
-        Self { dir, cache, files: HashMap::new(), limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
+        Self { dir, cache, files: HashMap::new(), nombres: Nombres::default(), limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
     }
 
     fn creds_path(&self) -> PathBuf {
@@ -335,6 +387,7 @@ impl Collector {
     fn refresh_files(&mut self) {
         let root = self.dir.join("projects");
         let cutoff = SystemTime::now() - Duration::from_secs(8 * 86_400);
+        let viejo = now() - 9 * 86_400;
         let mut found = Vec::new();
         walk_jsonl(&root, cutoff, &mut found);
         let alive: HashSet<PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
@@ -347,6 +400,8 @@ impl Collector {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .unwrap_or_default();
             let fc = self.files.entry(path.clone()).or_default();
+            // Lo de hace más de 8 días ya no sale en ningún sitio.
+            fc.recs.retain(|r| r.ts >= viejo);
             if len < fc.offset {
                 *fc = FileCache::default(); // el archivo se rehízo
             }
@@ -365,7 +420,7 @@ impl Collector {
             let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else { continue };
             let text = String::from_utf8_lossy(&buf[..=last_nl]);
             for line in text.lines() {
-                if let Some(r) = parse_line(line, &folder) {
+                if let Some(r) = parse_line(line, &folder, &mut self.nombres) {
                     fc.recs.push(r);
                 }
             }
@@ -377,10 +432,11 @@ impl Collector {
         self.refresh_files();
         let t_now = now();
         let today0 = local_midnight(t_now);
-        let today_key = date_key(t_now);
         // Últimos 7 días naturales.
         let week0 = local_midnight(today0 - 6 * 86_400 + 3600);
         let day_keys: Vec<String> = (0..7).map(|i| date_key(week0 + i * 86_400 + 3 * 3600)).collect();
+        // Medianoche local de cada uno (con el cambio de hora un día no dura 24 h) y la de mañana.
+        let inicios: Vec<i64> = (0..8).map(|i| local_midnight(week0 + i * 86_400 + 3 * 3600)).collect();
         // Semana del plan: del último reinicio semanal, en 7 tramos de 24 h.
         let wstart = lim
             .get("week")
@@ -404,7 +460,7 @@ impl Collector {
                 self.t += n;
                 self.msgs += 1;
                 *self.models.entry(r.model.trim_start_matches("claude-").to_string()).or_default() += n;
-                *self.projects.entry(r.project.clone()).or_default() += n;
+                *self.projects.entry(r.project.to_string()).or_default() += n;
             }
         }
         fn top(m: &HashMap<String, u64>, n: usize) -> Value {
@@ -413,7 +469,7 @@ impl Collector {
             Value::Array(v.into_iter().take(n).map(|(k, x)| json!([k, x])).collect())
         }
 
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<u64> = HashSet::new();
         let mut plan: Vec<Agg> = (0..7).map(|_| Agg::default()).collect();
         let mut days: Vec<Agg> = (0..7).map(|_| Agg::default()).collect();
         let (mut ti, mut to, mut tc, mut tm) = (0u64, 0u64, 0u64, 0u64);
@@ -423,28 +479,25 @@ impl Collector {
         for fc in self.files.values() {
             let mut used_today = false;
             for r in &fc.recs {
-                if let Some(k) = &r.key {
-                    if !seen.insert(k.as_str()) {
-                        continue;
-                    }
+                if r.key.is_some_and(|k| !seen.insert(k)) {
+                    continue;
                 }
                 let bi = (r.ts - wstart).div_euclid(86_400);
                 if (0..7).contains(&bi) {
                     plan[bi as usize].add(r);
                 }
-                let dk = date_key(r.ts);
-                let Some(di) = day_keys.iter().position(|k| *k == dk) else { continue };
+                let Some(di) = dia_de(&inicios, r.ts) else { continue };
                 days[di].add(r);
                 wi += r.inp;
                 wo += r.out;
                 wc += r.cache;
                 wm += 1;
-                if dk == today_key {
+                if di == 6 {
                     ti += r.inp;
                     to += r.out;
                     tc += r.cache;
                     tm += 1;
-                    *models_today.entry(r.model.clone()).or_default() += r.inp + r.out;
+                    *models_today.entry(r.model.to_string()).or_default() += r.inp + r.out;
                     used_today = true;
                 }
             }
@@ -542,13 +595,22 @@ impl Collector {
     }
 
     /// Renueva el acceso (igual que Claude Code) y lo guarda en el mismo archivo.
-    fn refresh_token(&mut self) -> Result<String, String> {
-        if let Some((at, e)) = &self.refresh_fail {
-            if at.elapsed().as_secs() < 1800 {
+    ///
+    /// `caducado` es el acceso que no vale. Claude Code también lo renueva por su cuenta: antes de
+    /// pedir otro (y después de un rechazo) se mira si ya dejó uno nuevo en el archivo.
+    fn refresh_token(&mut self, caducado: &str) -> Result<String, String> {
+        let mut full = self.read_creds()?;
+        if let Some(t) = token_nuevo(&full, caducado) {
+            self.refresh_fail = None;
+            return Ok(t);
+        }
+        let fecha = std::fs::metadata(self.creds_path()).and_then(|m| m.modified()).ok();
+        if let Some((at, e, f)) = &self.refresh_fail {
+            // Si el archivo cambió, has vuelto a entrar: se prueba ya, sin esperar la media hora.
+            if at.elapsed().as_secs() < 1800 && *f == fecha {
                 return Err(e.clone());
             }
         }
-        let mut full = self.read_creds()?;
         let rt = full
             .get("claudeAiOauth")
             .and_then(|o| o.get("refreshToken"))
@@ -585,15 +647,20 @@ impl Collector {
                     return Ok(access.to_string());
                 }
                 Ok(r) => {
-                    last = format!("renovación rechazada ({})", r.status);
+                    last = format!("Anthropic respondió {} al renovar la sesión", r.status);
                     if matches!(r.status, 400 | 401 | 403) {
+                        if let Some(t) = self.read_creds().ok().and_then(|c| token_nuevo(&c, caducado)) {
+                            self.refresh_fail = None;
+                            return Ok(t);
+                        }
+                        last = "La sesión caducó: abre Claude Code para renovarla".into();
                         break;
                     }
                 }
                 Err(e) => last = format!("renovación: {e}"),
             }
         }
-        self.refresh_fail = Some((Instant::now(), last.clone()));
+        self.refresh_fail = Some((Instant::now(), last.clone(), fecha));
         Err(last)
     }
 
@@ -610,12 +677,12 @@ impl Collector {
         let mut token = oauth.get("accessToken").and_then(|t| t.as_str()).ok_or(("sin sesión de Claude Code".to_string(), None))?.to_string();
         if let Some(exp) = oauth.get("expiresAt").and_then(|e| e.as_f64()) {
             if exp / 1000.0 < (now() + 60) as f64 {
-                token = self.refresh_token().map_err(|e| (e, None))?;
+                token = self.refresh_token(&token).map_err(|e| (e, None))?;
             }
         }
         let mut r = Self::usage_request(&token).map_err(|e| (e, None))?;
         if r.status == 401 {
-            token = self.refresh_token().map_err(|e| (e, None))?;
+            token = self.refresh_token(&token).map_err(|e| (e, None))?;
             r = Self::usage_request(&token).map_err(|e| (e, None))?;
         }
         if r.status == 429 {
@@ -627,6 +694,11 @@ impl Collector {
         let body: Value = serde_json::from_slice(&r.body).map_err(|_| ("respuesta ilegible".to_string(), None))?;
         Ok(build_limits(&body, plan))
     }
+}
+
+/// Día (0 a 6) en el que cae `ts`, según las medianoches que lo delimitan.
+fn dia_de(inicios: &[i64], ts: i64) -> Option<usize> {
+    inicios.windows(2).position(|w| ts >= w[0] && ts < w[1])
 }
 
 fn pick(body: &Value, k: &str, hours: i64) -> Value {
@@ -775,7 +847,6 @@ fn build_limits(body: &Value, plan: Value) -> Value {
     Value::Object(out)
 }
 
-/// Prueba rápida de fechas (se usa desde las pruebas de `cargo test`).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +855,42 @@ mod tests {
         assert_eq!(parse_iso("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso("2026-12-12T21:30:00.382539+00:00"), Some(1_797_111_000));
         assert_eq!(parse_iso("2026-12-12T22:30:00+01:00"), Some(1_797_111_000));
+    }
+
+    #[test]
+    fn proyecto_de_la_carpeta_de_la_sesion() {
+        assert_eq!(project_name("", "C--Users-ana-Desktop-tienda"), "tienda");
+        assert_eq!(project_name("x", "algo-scratch-workspaces-1"), "Espacio temporal");
+        #[cfg(windows)]
+        assert_eq!(project_name(r"C:\Proyectos\mi-web\src", "C--Proyectos-mi-web"), "mi-web");
+    }
+
+    #[test]
+    fn dias_por_medianoches() {
+        let ini = [0, 100, 190, 300]; // el segundo día es más corto (cambio de hora)
+        assert_eq!(dia_de(&ini, -1), None);
+        assert_eq!(dia_de(&ini, 99), Some(0));
+        assert_eq!(dia_de(&ini, 189), Some(1));
+        assert_eq!(dia_de(&ini, 190), Some(2));
+        assert_eq!(dia_de(&ini, 300), None);
+    }
+
+    #[test]
+    fn linea_de_transcripcion() {
+        let mut n = Nombres::default();
+        let l = r#"{"cwd":"","timestamp":"1970-01-01T00:01:00Z","requestId":"r","message":{"id":"m","model":"claude-x","usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":5}}}"#;
+        let r = parse_line(l, "a-tienda", &mut n).unwrap();
+        assert_eq!((r.ts, r.inp, r.out, r.cache), (60, 3, 4, 5));
+        assert_eq!(&*r.project, "tienda");
+        assert_eq!(parse_line(l, "a-tienda", &mut n).unwrap().key, r.key);
+        assert!(parse_line("{\"usage\"", "a", &mut n).is_none());
+    }
+
+    #[test]
+    fn sesion_renovada_por_claude_code() {
+        let c = |exp: i64| json!({ "claudeAiOauth": { "accessToken": "nuevo", "expiresAt": exp * 1000 } });
+        assert_eq!(token_nuevo(&c(now() + 3600), "viejo").as_deref(), Some("nuevo"));
+        assert_eq!(token_nuevo(&c(now() - 1), "viejo"), None);
+        assert_eq!(token_nuevo(&c(now() + 3600), "nuevo"), None);
     }
 }

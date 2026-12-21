@@ -17,6 +17,7 @@ mod config;
 mod control;
 mod cuenta;
 mod cuentas;
+mod cursor;
 mod medidor;
 mod icons;
 mod jumplist;
@@ -48,6 +49,7 @@ thread_local! {
     static DOCK: RefCell<Option<Dock>> = const { RefCell::new(None) };
     /// Ventanas del dock a las que ya se pidió WM_MOUSELEAVE (una por pantalla).
     static TRACKING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static APLAZADOS: RefCell<Vec<Aplazado>> = const { RefCell::new(Vec::new()) };
 }
 
 static mut WM_TASKBAR_CREATED: u32 = 0;
@@ -96,9 +98,81 @@ const EV_NAMECHANGE: u32 = 0x800C;
 const EV_CLOAKED: u32 = 0x8017;
 const EV_UNCLOAKED: u32 = 0x8018;
 
+/// Avisos que llegaron con el dock a medias de otra cosa (ver `aplazar`).
+enum Aplazado {
+    /// Se vuelve a enviar tal cual.
+    Mensaje(isize, u32, usize, isize),
+    /// Hay que repintar esa ventana.
+    Pintar(isize),
+}
+
+/// Aviso de ventana (WinEvent) aplazado: wParam = evento, lParam = ventana.
+const WM_EVENTO: u32 = 0x8000 + 13;
+
+/// Algunas llamadas a Windows (COM, mensajes a otras apps) atienden avisos mientras esperan, y esos
+/// avisos vuelven a entrar aquí con el dock ya en uso. Antes se perdían: iconos de apps ya cerradas,
+/// clics sin efecto, un dock sin repintar. Ahora se guardan y se procesan al terminar.
+fn aplazar(a: Aplazado) {
+    APLAZADOS.with(|c| {
+        let mut c = c.borrow_mut();
+        // Un tope por si algo se atasca; repintar una ventana, con una vez basta.
+        let repetido = matches!(a, Aplazado::Pintar(h) if c.iter().any(|x| matches!(x, Aplazado::Pintar(k) if *k == h)));
+        if !repetido && c.len() < 512 {
+            c.push(a);
+        }
+    });
+}
+
+/// ¿Está el dock en uso ahora mismo (un aviso dentro de otro)?
+fn ocupado() -> bool {
+    DOCK.with(|d| d.try_borrow_mut().is_err())
+}
+
+/// Con el dock libre otra vez, vuelve a la cola lo que se aplazó.
+fn soltar_aplazados() {
+    let lista = APLAZADOS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    for a in lista {
+        unsafe {
+            match a {
+                Aplazado::Mensaje(h, m, wp, lp) => {
+                    let _ = PostMessageW(Some(HWND(h as _)), m, WPARAM(wp), LPARAM(lp));
+                }
+                Aplazado::Pintar(h) => {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(HWND(h as _)), None, false);
+                }
+            }
+        }
+    }
+}
+
+/// Mensajes que no se pueden perder si llegan con el dock en uso. Los temporizadores se repiten
+/// solos y el movimiento del ratón llega otra vez.
+fn no_perder(msg: u32) -> bool {
+    matches!(
+        msg,
+        claude::WM_CLAUDE
+            | media::WM_MEDIA
+            | activity::WM_ACTIVITY
+            | actualizar::WM_ACTUALIZACION
+            | control::WM_CONTROL
+            | tray::WM_TRAY
+            | panel::WM_PANEL_MOUSE
+            | dock::WM_ISLAND
+            | menu::WM_MENU_CMD
+            | WM_EVENTO
+            | WM_OPEN_SETTINGS
+            | WM_DISPLAYCHANGE
+            | WM_DPICHANGED
+            | WM_SETTINGCHANGE
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | 0x02A3 // WM_MOUSELEAVE
+    )
+}
+
 /// Algo común a todas las pantallas; al acabar, las demás se ponen al día.
 fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
-    DOCK.with(|d| {
+    let r = DOCK.with(|d| {
         d.try_borrow_mut().ok().and_then(|mut d| {
             d.as_mut().map(|d| {
                 let r = f(d);
@@ -106,7 +180,17 @@ fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
                 r
             })
         })
-    })
+    });
+    if r.is_some() {
+        soltar_aplazados();
+    }
+    r
+}
+
+/// La ventana de un dock se esconde: Windows puede no avisar de que el ratón ha salido, así que se
+/// olvida para volver a pedir el aviso cuando reaparezca.
+pub fn olvidar_raton(hwnd: HWND) {
+    TRACKING.with(|t| t.borrow_mut().retain(|h| *h != hwnd.0 as isize));
 }
 
 /// Algo de la pantalla dueña de `hwnd` (su dock o su isla).
@@ -134,6 +218,20 @@ unsafe extern "system" fn win_event(
     if id_object != 0 || id_child != 0 || hwnd.is_invalid() {
         return;
     }
+    evento(event, hwnd);
+}
+
+fn evento(event: u32, hwnd: HWND) {
+    if event == EV_MINIMIZEEND || event == EV_FOREGROUND {
+        apps::seguir_restauracion();
+    }
+    if ocupado() {
+        // Los cambios de posición se repiten solos (y hay una pasada de repaso); el resto, luego.
+        if event != EV_LOCATIONCHANGE {
+            aplazar(Aplazado::Mensaje(unsafe { MAIN }, WM_EVENTO, event as usize, hwnd.0 as isize));
+        }
+        return;
+    }
     match event {
         EV_FOREGROUND | EV_MINIMIZESTART | EV_MINIMIZEEND => {
             with_dock(|d| {
@@ -154,7 +252,10 @@ unsafe extern "system" fn win_event(
         EV_SHOW if !unsafe { KEEP_TASKBAR } && taskbar::is_taskbar_class(&apps::class_name(hwnd)) => {
             taskbar::hide();
         }
-        EV_CREATE | EV_SHOW | EV_UNCLOAKED | EV_NAMECHANGE => {
+        EV_NAMECHANGE => {
+            with_dock(|d| d.titulo_cambiado(hwnd));
+        }
+        EV_CREATE | EV_SHOW | EV_UNCLOAKED => {
             with_dock(|d| d.window_changed(hwnd, true));
         }
         EV_DESTROY | EV_HIDE | EV_CLOAKED => {
@@ -176,7 +277,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         let main = HWND(MAIN as _);
+        if ocupado() {
+            if msg == WM_PAINT {
+                aplazar(Aplazado::Pintar(hwnd.0 as isize));
+            } else if no_perder(msg) {
+                // El lParam de WM_SETTINGCHANGE y WM_DPICHANGED apunta a datos que ya no valdrán.
+                let lp = if matches!(msg, WM_SETTINGCHANGE | WM_DPICHANGED) { 0 } else { lp.0 };
+                aplazar(Aplazado::Mensaje(hwnd.0 as isize, msg, wp.0, lp));
+                return LRESULT(0);
+            }
+        }
         match msg {
+            WM_EVENTO => {
+                evento(wp.0 as u32, HWND(lp.0 as _));
+                LRESULT(0)
+            }
             WM_PAINT => {
                 if with_dock_en(hwnd, |d| d.paint()).is_none() {
                     let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
@@ -294,7 +409,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         with_dock_en(hwnd, |d| d.tick());
                     }
                     dock::TIMER_EDGE => {
-                        with_dock_en(hwnd, |d| d.update_overlap());
+                        with_dock(|d| d.vigilar_borde());
                     }
                     dock::TIMER_OVERLAP => {
                         with_dock(|d| d.overlap_timer());
@@ -350,7 +465,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     taskbar::hide();
                 }
                 with_dock(|d| {
-                    d.rehacer_pantallas();
+                    // Windows manda WM_SETTINGCHANGE por casi todo (fondo, idioma, variables...):
+                    // solo se recoloca si de verdad cambiaron las pantallas.
+                    if msg != WM_SETTINGCHANGE || d.pantallas_cambiaron() {
+                        d.rehacer_pantallas();
+                    }
                     d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
                 });
                 LRESULT(0)
@@ -411,6 +530,14 @@ fn main() -> windows::core::Result<()> {
         let txt = format!("{:?}\nactual {}", n, env!("CARGO_PKG_VERSION"));
         if let Some(path) = args.get(i + 1) {
             let _ = std::fs::write(path, txt);
+        }
+        return Ok(());
+    }
+    // Diagnóstico del cursor invisible: `liquid-shell --cursor <archivo>` apunta un minuto qué hace
+    // el puntero y quién tiene el foco, con liquid-shell abierto o cerrado.
+    if let Some(i) = args.iter().position(|a| a == "--cursor") {
+        if let Some(path) = args.get(i + 1) {
+            cursor::diario(std::path::Path::new(path), std::time::Duration::from_secs(60));
         }
         return Ok(());
     }
@@ -478,10 +605,9 @@ fn main() -> windows::core::Result<()> {
         MAIN = hwnd.0 as isize;
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
-        // Si liquid-shell corre como administrador, idrio --quit (sin permisos) debe poder cerrarlo.
+        // Si liquid-shell corre como administrador, `--quit` (sin permisos) debe poder cerrarlo.
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_CLOSE, MSGFLT_ALLOW, None);
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_OPEN_SETTINGS, MSGFLT_ALLOW, None);
-
 
         let pid = GetCurrentProcessId();
         let shared: claude::Shared = Default::default();

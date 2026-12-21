@@ -97,7 +97,6 @@ impl Tooltip {
                     }
                 }
             }
-            let _ = self.glass.end();
         }
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -148,7 +147,6 @@ impl Tooltip {
                     }
                 }
             }
-            let _ = self.glass.end();
         }
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), cx - w / 2, bottom - h, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);

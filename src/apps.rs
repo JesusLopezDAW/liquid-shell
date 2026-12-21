@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
 use windows::Win32::System::Threading::{
@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
     GW_OWNER, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongW,
     GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    GetWindowTextW, SW_MINIMIZE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+    GetTopWindow, GetWindowTextW, GW_HWNDNEXT, KillTimer, PostMessageW, SC_RESTORE, SW_MINIMIZE, SetTimer, WM_CLOSE, WM_SYSCOMMAND, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
     SwitchToThisWindow,
     WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -77,6 +77,8 @@ pub struct AppWindow {
     pub hwnd: HWND,
     pub key: AppKey,
     pub exe: Option<String>,
+    /// Cuándo se vio por primera vez.
+    pub vista: std::time::Instant,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -234,12 +236,10 @@ pub fn describe_window(hwnd: HWND) -> Option<AppWindow> {
         None => AppKey::Exe(exe.clone()?.to_lowercase()),
     };
     // Las apps de la Store se dibujan dentro de ApplicationFrameHost: sin AUMID no sirven.
-    if let (AppKey::Exe(e), true) = (&key, true) {
-        if e.ends_with("\\applicationframehost.exe") {
-            return None;
-        }
+    if matches!(&key, AppKey::Exe(e) if e.ends_with("\\applicationframehost.exe")) {
+        return None;
     }
-    Some(AppWindow { hwnd, key, exe })
+    Some(AppWindow { hwnd, key, exe, vista: std::time::Instant::now() })
 }
 
 pub fn enum_app_windows(own_pid: u32) -> Vec<AppWindow> {
@@ -450,20 +450,101 @@ pub fn hotkey(keys: &[VIRTUAL_KEY]) {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
-/// Lleva una ventana al frente de forma fiable (Windows limita `SetForegroundWindow`).
-pub fn focus(hwnd: HWND) {
-    unsafe {
-        // Minimizada: se restaura como lo hace la barra de tareas (SC_RESTORE, sin esperar) y se
-        // trae al frente. El clic en el dock es entrada nuestra, así que Windows nos deja dar el
-        // foco: si SetForegroundWindow dice que sí, no hace falta nada más.
-        if IsIconic(hwnd).as_bool() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                Some(hwnd),
-                windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND,
-                windows::Win32::Foundation::WPARAM(windows::Win32::UI::WindowsAndMessaging::SC_RESTORE as usize),
-                Default::default(),
-            );
+/// La que está más arriba de `wins` (la usada más recientemente). Al pulsar su icono, Windows trae
+/// esa, no la última que se abrió.
+pub fn mas_reciente(wins: &[HWND]) -> Option<HWND> {
+    if wins.len() > 1 {
+        unsafe {
+            let mut h = GetTopWindow(None).unwrap_or_default();
+            for _ in 0..4000 {
+                if h.is_invalid() {
+                    break;
+                }
+                if wins.contains(&h) {
+                    return Some(h);
+                }
+                h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            }
         }
+    }
+    wins.last().copied()
+}
+
+/// Ventana minimizada que se está restaurando y aún no tiene el foco.
+#[derive(Clone, Copy)]
+struct Restaurando {
+    hwnd: HWND,
+    timer: usize,
+    desde: std::time::Instant,
+}
+
+thread_local! {
+    static RESTAURANDO: std::cell::Cell<Option<Restaurando>> = const { std::cell::Cell::new(None) };
+}
+
+unsafe extern "system" fn restaurar_timer(_: HWND, _: u32, _: usize, _: u32) {
+    seguir_restauracion();
+}
+
+/// Deja de esperar a la ventana que se estaba restaurando.
+fn olvidar_restauracion() {
+    if let Some(r) = RESTAURANDO.take() {
+        unsafe {
+            let _ = KillTimer(None, r.timer);
+        }
+    }
+}
+
+/// Segunda parte de `focus` con una ventana minimizada: cuando deja de estarlo y no ha tomado el
+/// foco ella sola, se le da. La llaman un temporizador corto y los avisos de Windows.
+pub fn seguir_restauracion() {
+    let Some(r) = RESTAURANDO.get() else { return };
+    unsafe {
+        let ahora = GetForegroundWindow();
+        let espera = r.desde.elapsed();
+        if ahora == r.hwnd && !IsIconic(r.hwnd).as_bool() || !IsWindow(Some(r.hwnd)).as_bool() {
+            return olvidar_restauracion();
+        }
+        // Un margen para que la app se active sola al restaurarse; si sigue minimizada, hasta 1 s.
+        if IsIconic(r.hwnd).as_bool() && espera.as_millis() < 1000 || espera.as_millis() < 60 {
+            return;
+        }
+    }
+    olvidar_restauracion();
+    traer(r.hwnd);
+}
+
+/// Lleva una ventana al frente de forma fiable (Windows limita `SetForegroundWindow`).
+///
+/// Minimizada: se restaura como la barra de tareas (SC_RESTORE, sin esperar) y se le da permiso para
+/// ponerse delante ella misma. Antes se le daba el foco cuando todavía estaba minimizada; quedaba
+/// delante sin haberse activado del todo, y es la sospecha del cursor invisible en la segunda
+/// pantalla (se arreglaba con un clic, que es justo lo que activa la ventana).
+pub fn focus(hwnd: HWND) {
+    olvidar_restauracion();
+    unsafe {
+        if !IsIconic(hwnd).as_bool() {
+            return traer(hwnd);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let _ = AllowSetForegroundWindow(pid);
+        if PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0)).is_err() {
+            return traer(hwnd);
+        }
+        let timer = SetTimer(None, 0, 30, Some(restaurar_timer));
+        if timer == 0 {
+            return traer(hwnd);
+        }
+        RESTAURANDO.set(Some(Restaurando { hwnd, timer, desde: std::time::Instant::now() }));
+    }
+}
+
+/// Pone delante una ventana que ya está a la vista.
+fn traer(hwnd: HWND) {
+    unsafe {
+        // El clic en el dock es entrada nuestra, así que Windows nos deja dar el foco: si
+        // SetForegroundWindow dice que sí, no hace falta nada más.
         if SetForegroundWindow(hwnd).as_bool() || wait_foreground(hwnd) {
             return;
         }
@@ -482,11 +563,19 @@ pub fn minimize(hwnd: HWND) {
 
 pub fn close(hwnd: HWND) {
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-            Some(hwnd),
-            windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
-            Default::default(),
-            Default::default(),
-        );
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn squirrel_es_la_misma_app() {
+        let fijado = r"C:\Users\ana\AppData\Local\Discord\Discord.exe";
+        assert!(squirrel(fijado, r"c:\users\ana\appdata\local\discord\app-1.0.9273\discord.exe"));
+        assert!(!squirrel(fijado, r"c:\users\ana\appdata\local\slack\app-4.1.0\slack.exe"));
+        assert!(!squirrel(fijado, r"c:\users\ana\appdata\local\discord\otra\discord.exe"));
     }
 }

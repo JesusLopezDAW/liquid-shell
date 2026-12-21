@@ -8,9 +8,10 @@ use std::cell::RefCell;
 use windows::UI::Color;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1RenderTarget};
+use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -32,7 +33,10 @@ const RADIUS: f32 = 14.0;
 #[derive(Clone, Debug)]
 pub enum Entry {
     Header(String),
-    Item { id: usize, label: String, check: bool, danger: bool },
+    /// `glyph`: símbolo de Windows a la izquierda (chincheta, cerrar...).
+    Item { id: usize, label: String, check: bool, danger: bool, glyph: Option<char> },
+    /// La propia app, con su icono de verdad: clic abre una ventana nueva.
+    App { id: usize, label: String, icon: Option<IWICBitmapSource> },
     Separator,
     /// Título pequeño de una sección (Fijados, Recientes…).
     Section(String),
@@ -66,7 +70,7 @@ thread_local! {
 fn entry_h(e: &Entry) -> f32 {
     match e {
         Entry::Header(_) => HEAD,
-        Entry::Item { .. } | Entry::Jump { .. } => ROW,
+        Entry::Item { .. } | Entry::App { .. } | Entry::Jump { .. } => ROW,
         Entry::Section(_) => 24.0,
         Entry::Separator => SEP,
     }
@@ -83,7 +87,7 @@ fn hit(st: &State, y: i32) -> Option<usize> {
     for (i, e) in st.entries.iter().enumerate() {
         let h = entry_h(e);
         if fy >= top && fy < top + h {
-            return matches!(e, Entry::Item { .. } | Entry::Jump { .. }).then_some(i);
+            return matches!(e, Entry::Item { .. } | Entry::App { .. } | Entry::Jump { .. }).then_some(i);
         }
         top += h;
     }
@@ -102,7 +106,6 @@ fn draw(st: &mut State) {
     let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
     let s = st.scale;
     let fg = ink(1.0);
-    let muted = ink(0.55);
     let red: D2D1_COLOR_F = gfx::hex(0xFF8A80, 1.0);
     unsafe {
         rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
@@ -165,14 +168,36 @@ fn draw(st: &mut State) {
                         }
                     }
                 }
-                Entry::Item { label, check, danger, .. } => {
+                Entry::App { label, icon, .. } => {
+                    if st.hover == Some(i) {
+                        brush.SetColor(&ink(0.13));
+                        rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
+                    }
+                    if let Some(b) = icon.as_ref().and_then(|w| rt.CreateBitmapFromWicBitmap(w, None).ok()) {
+                        let lado = (16.0 * s).round();
+                        let (x, y) = ((row.left + 7.0 * s).round(), ((row.top + row.bottom - lado) / 2.0).round());
+                        let r = D2D_RECT_F { left: x, top: y, right: x + lado, bottom: y + lado };
+                        // Cúbica de calidad: el icono viene grande y se reduce sin dientes de sierra.
+                        dc.DrawBitmap(&b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    }
+                    brush.SetColor(&fg);
+                    if let Some(f) = st.text.line(13.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        st.text.draw(&rt, &f, label, D2D_RECT_F { left: row.left + 30.0 * s, right: row.right - 8.0 * s, ..row }, &brush);
+                    }
+                }
+                Entry::Item { label, check, danger, glyph, .. } => {
                     if st.hover == Some(i) {
                         brush.SetColor(&ink(0.13));
                         rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: row, radiusX: 8.0 * s, radiusY: 8.0 * s }, &brush);
                     }
                     brush.SetColor(if *danger { &red } else { &fg });
-                    if let Some(f) = st.text.format(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                        st.text.draw(&rt, &f, label, D2D_RECT_F { left: row.left + 26.0 * s, ..row }, &brush);
+                    if let (Some(g), Some(f)) = (glyph, st.text.icons(13.0 * s)) {
+                        st.text.draw(&rt, &f, &g.to_string(), D2D_RECT_F { left: row.left + 4.0 * s, right: row.left + 26.0 * s, ..row }, &brush);
+                    }
+                    // Con símbolo, el texto se alinea con el de las listas de la app.
+                    let x = if glyph.is_some() { 30.0 } else { 26.0 };
+                    if let Some(f) = st.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
+                        st.text.draw(&rt, &f, label, D2D_RECT_F { left: row.left + x * s, right: row.right - 8.0 * s, ..row }, &brush);
                     }
                     if *check {
                         brush.SetColor(&fg);
@@ -189,9 +214,7 @@ fn draw(st: &mut State) {
             }
             top += h;
         }
-        let _ = muted;
     }
-    let _ = st.glass.end();
 }
 
 fn close(st: &State) {
@@ -252,7 +275,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             WM_LBUTTONUP => {
                 if let Some(i) = hit(st, y) {
                     let cmd = match st.entries[i] {
-                        Entry::Item { id, .. } => Some(id),
+                        Entry::Item { id, .. } | Entry::App { id, .. } => Some(id),
                         Entry::Jump { id, .. } => Some(if on_pin(st, x) { id + JUMP_PIN } else { id }),
                         _ => None,
                     };
@@ -327,8 +350,9 @@ pub fn show(entries: Vec<Entry>, cx: i32, bottom: i32, scale: f32, mon_left: i32
         let wide = st.entries.iter().any(|e| matches!(e, Entry::Jump { .. }));
         let w = ((if wide { 320.0 } else { W }) * scale).round() as i32;
         let h = (height(&st.entries) * scale).round() as i32;
-        let x = (cx - w / 2).clamp(mon_left + 8, mon_right - w - 8);
+        let x = crate::gfx::acotar(cx - w / 2, mon_left + 8, mon_right - w - 8);
         let _ = st.glass.resize(w, h, RADIUS * scale);
+        st.tracking = false;
         draw(st);
         unsafe {
             let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, bottom - h, w, h, SWP_SHOWWINDOW);

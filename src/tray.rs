@@ -241,7 +241,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             return LRESULT(result as isize);
         }
         // Cualquier otra cosa dirigida a la barra, a la de explorer.
-        if msg >= WM_USER && msg < 0x8000 {
+        if (WM_USER..0x8000).contains(&msg) {
             if let Some(real) = explorer_tray() {
                 let mut result = 0usize;
                 let _ = SendMessageTimeoutW(real, msg, wp, lp, SMTO_ABORTIFHUNG, 1000, Some(&mut result));

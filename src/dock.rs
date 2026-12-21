@@ -34,7 +34,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_A, VK_LWIN, VK_N};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsIconic, KillTimer,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WS_THICKFRAME,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WS_THICKFRAME,
 };
 use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -167,6 +167,16 @@ fn item_key(it: &Item) -> String {
     }
 }
 
+/// ¿La cuenta es de Codex? (`codex` o `codex:.codex-2`…)
+fn es_codex(cuenta: Option<&str>) -> bool {
+    cuenta.is_some_and(|c| c == "codex" || c.starts_with("codex:"))
+}
+
+/// Página de uso de una cuenta (`None` = la principal de Claude).
+fn url_uso(cuenta: Option<&str>) -> &'static str {
+    if es_codex(cuenta) { "https://chatgpt.com/codex/settings/usage" } else { "https://claude.ai/settings/usage" }
+}
+
 pub struct Item {
     pub kind: Kind,
     pub pinned: Option<Pinned>,
@@ -284,6 +294,9 @@ pub struct Dock {
     fs_cache: (Instant, bool),
     /// Hay una comprobación de ventanas programada (agrupa ráfagas de eventos).
     pub overlap_pendiente: bool,
+    /// Última comprobación completa y si el ratón andaba junto a un borde (ver `vigilar_borde`).
+    overlap_at: Instant,
+    borde_cerca: bool,
     /// Hay un juego (o vídeo) a pantalla completa: todas las ventanas de liquid-shell se ocultan
     /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
     /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
@@ -304,7 +317,8 @@ pub struct Dock {
     tip: Tooltip,
     panel: Panel,
     names: HashMap<String, String>,
-    menu_target: Option<usize>,
+    /// Elemento del menú abierto, por su clave: los índices cambian si se abre o cierra una app.
+    menu_target: Option<String>,
     menu_windows: Vec<HWND>,
     hover: Option<usize>,
     pressed: Option<usize>,
@@ -462,6 +476,8 @@ impl Dock {
             panel,
             names: HashMap::new(),
             menu_target: None,
+            overlap_at: Instant::now(),
+            borde_cerca: false,
             menu_windows: Vec::new(),
             hover: None,
             pressed: None,
@@ -518,7 +534,7 @@ impl Dock {
             segs: HashMap::new(),
             island_ctx: (false, false),
             prod: None,
-            cuentas: crate::cuentas::detectar(),
+            cuentas: crate::cuentas::buscar(),
             usos: Vec::new(),
             menu_jumps: Vec::new(),
             menu_app: String::new(),
@@ -689,7 +705,26 @@ impl Dock {
 
     /// Copia nueva en el portapapeles (solo la escucha la isla principal): a todas las islas.
     pub fn portapapeles_todas(&mut self) {
-        self.en_todas(|d| d.island_clipboard());
+        // Lo copiado desde la propia isla ya está en su sitio.
+        let mut propia = false;
+        self.en_todas(|d| propia |= d.island_ignora_copia());
+        if propia {
+            return;
+        }
+        // Se lee una sola vez y se reparte.
+        let Some(t) = island::read_clipboard(self.main_hwnd) else { return };
+        self.en_todas(|d| d.island_clipboard(&t));
+    }
+
+    /// ¿Se conectó, quitó o movió alguna pantalla, o cambió su tamaño, desde la última vez?
+    pub fn pantallas_cambiaron(&mut self) -> bool {
+        let mons = monitores();
+        let mut iguales = mons.len() == self.n_monitores;
+        self.en_todas(|d| {
+            let escala = d.scale_dpi;
+            iguales &= mons.contains(&d.mon) && d.dpi() == escala;
+        });
+        !iguales
     }
 
     /// Crea o quita pantallas según las conectadas y la Configuración, y las recoloca.
@@ -813,6 +848,34 @@ impl Dock {
         self.rebuild_items();
     }
 
+    /// Una ventana cambió de título. Pasa muchas veces por segundo (pestañas, reproductores): solo se
+    /// vuelve a mirar si aún puede cambiar de app, es decir, sin AUMID y recién abierta.
+    pub fn titulo_cambiado(&mut self, hwnd: HWND) {
+        let conocida = self.windows.iter().find(|w| w.hwnd == hwnd);
+        if conocida.is_some_and(|w| matches!(w.key, AppKey::Aumid(_)) || w.vista.elapsed().as_secs() >= 10) {
+            return;
+        }
+        self.window_changed(hwnd, true);
+    }
+
+    /// La tarjeta gráfica se reinició (controlador nuevo, cuelgue, cambio de GPU): se crea otra vez
+    /// todo lo que vivía en ella. Antes el dock se quedaba congelado o en blanco hasta reiniciarlo.
+    fn recuperar_gpu(&mut self) {
+        if !self.comp.gpu_perdida() || self.comp.recuperar().is_err() {
+            return; // si aún no hay GPU disponible, se reintenta en la próxima vuelta
+        }
+        self.bitmaps.clear();
+        self.tray_bmps.clear();
+        self.media_bmp = None;
+        self.en_todas(|d| {
+            d.invalidate();
+            d.island_draw();
+        });
+        if self.panel.visible() {
+            self.draw_panel();
+        }
+    }
+
     /// Cada 2 s (o lo elegido en Configuración): CPU, RAM y reloj. Solo redibuja si algo
     /// visible cambia. Sin el elemento de CPU y RAM no se leen.
     pub fn sys_tick(&mut self) {
@@ -824,6 +887,13 @@ impl Dock {
         self.cpu_pct = cpu;
         self.ram = ram;
         self.clock = clock;
+        self.recuperar_gpu();
+        // Por si se perdió el aviso de cierre de alguna ventana: que no quede un icono fantasma.
+        let antes = self.windows.len();
+        self.windows.retain(|w| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(w.hwnd)).as_bool() });
+        if self.windows.len() != antes {
+            self.rebuild_items();
+        }
         tray::keep_on_top();
         if tray::prune() {
             self.tray_updated();
@@ -838,7 +908,7 @@ impl Dock {
             return;
         }
         // Cuentas: alguna nueva o quitada cambia los widgets del dock.
-        let cuentas = crate::cuentas::detectar();
+        let cuentas = crate::cuentas::conocidas();
         let ids = |v: &[crate::cuentas::Cuenta]| v.iter().filter(|c| c.visible).map(|c| c.id.clone()).collect::<Vec<_>>();
         let changed = ids(&cuentas) != ids(&self.cuentas);
         self.cuentas = cuentas;
@@ -1217,8 +1287,17 @@ impl Dock {
         let h = cap.bottom - cap.top + head;
         let hidden_offset = h + (MARGIN_BOTTOM * s).round() as i32 + 2;
         let y = cap.top - head + ((1.0 - self.visible_frac) * hidden_offset as f32).round() as i32;
+        // Escondido del todo, la ventana se oculta: con otro monitor debajo, el dock "bajo el borde"
+        // aparecía en lo alto de esa pantalla.
+        let fuera = self.hidden && self.visible_frac <= 0.0;
+        if fuera && (self.inside || self.hover.is_some()) {
+            self.inside = false;
+            self.hover = None;
+            crate::olvidar_raton(self.hwnd);
+        }
+        let ver = if fuera { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW };
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), cap.left - side, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), cap.left - side, y, w, h, SWP_NOACTIVATE | ver);
         }
         if (w, h) != self.win_size {
             self.win_size = (w, h);
@@ -1575,8 +1654,7 @@ impl Dock {
         match self.items[i].kind {
             Kind::Claude if self.items[i].acct.is_some() => {
                 // Otra cuenta: su página de uso.
-                let codex = self.items[i].acct.as_deref() == Some("codex");
-                return apps::launch(if codex { "https://chatgpt.com/codex/settings/usage" } else { "https://claude.ai/settings/usage" });
+                return apps::launch(url_uso(self.items[i].acct.as_deref()));
             }
             Kind::Claude => return self.open_panel(PanelKind::Prod, i),
             Kind::Media => return self.open_panel(PanelKind::Media, i),
@@ -1612,10 +1690,12 @@ impl Dock {
                 apps::focus(live[(idx + 1) % live.len()]);
             }
         } else {
-            apps::focus(live[live.len() - 1]);
+            // La que usaste la última vez, como la barra de Windows.
+            if let Some(h) = apps::mas_reciente(&live) {
+                apps::focus(h);
+            }
         }
     }
-
 
     // -----------------------------------------------------------------------------------------
     // Mostrar / ocultar (cuando una ventana tapa el dock)
@@ -1652,7 +1732,7 @@ impl Dock {
         // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
         // Preguntar a Windows cuesta algo: como mucho una vez por segundo.
         if self.fs_cache.0.elapsed() > std::time::Duration::from_secs(1) {
-            let dice = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map(|q| matches!(q.0, 2 | 3 | 4)).unwrap_or(false) };
+            let dice = unsafe { windows::Win32::UI::Shell::SHQueryUserNotificationState().map(|q| matches!(q.0, 2..=4)).unwrap_or(false) };
             self.fs_cache = (Instant::now(), dice);
         }
         let windows_dice = self.fs_cache.1;
@@ -1701,9 +1781,31 @@ impl Dock {
         HWND::default()
     }
 
+    /// Temporizador del borde (cada 100-150 ms con una ventana encima). Recorrer todas las ventanas
+    /// cada vez costaba CPU sin necesidad: se hace si el ratón anda junto a un borde, si cambió la
+    /// ventana activa y, por si acaso, una vez por segundo.
+    pub fn vigilar_borde(&mut self) {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let mut cerca = false;
+        self.en_todas(|d| {
+            let m = d.mon;
+            let zona = ((CAP_H + MARGIN_BOTTOM + HEAD + 20.0) * d.scale_dpi) as i32;
+            cerca |= p.x >= m.left && p.x < m.right && ((p.y >= m.top && p.y <= m.top + 4) || (p.y >= m.bottom - zona && p.y < m.bottom));
+        });
+        let antes = std::mem::replace(&mut self.borde_cerca, cerca);
+        let otra = unsafe { GetForegroundWindow() } != self.foreground;
+        if cerca || antes || otra || self.overlap_at.elapsed().as_millis() >= 1000 {
+            self.update_overlap();
+        }
+    }
+
     /// Mostrar o esconder el dock. Si se esconde en una pantalla, se esconde en todas; acercar
     /// el ratón al borde de abajo de cualquiera lo saca en todas.
     pub fn update_overlap(&mut self) {
+        self.overlap_at = Instant::now();
         let mut estados = Vec::with_capacity(self.pantallas.len());
         let mut vigia = None;
         let mut isla_escondida = false;
@@ -2064,7 +2166,6 @@ impl Dock {
                 }
             }
         }
-        self.glass.end()?;
         Ok(())
     }
 
@@ -2268,11 +2369,7 @@ impl Dock {
             PanelKind::Prod => (PROD_W, self.prod_height()),
             PanelKind::Media => (MEDIA_W, MEDIA_H),
             PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len(), self.lineas_novedades())),
-            PanelKind::Tray => {
-                let rows = self.tray.len().div_ceil(TRAY_COLS).max(1) as f32;
-                let _ = rows;
-                (TRAY_W, self.control_height())
-            }
+            PanelKind::Tray => (TRAY_W, self.control_height()),
         }
     }
 
@@ -2311,7 +2408,7 @@ impl Dock {
             let cx = (mon.left + mon.right) / 2;
             let float = if self.cfg.isla_flotante { 8.0 } else { 0.0 };
             let top = mon.top + ((EXP_ISLAND_H + 14.0 + float) * s) as i32;
-            ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), top)
+            (gfx::acotar(cx - w / 2, mon.left + 8, mon.right - w - 8), top)
         } else {
             // Encima del dock en su sitio de reposo (aunque ahora esté escondido o subiendo).
             let cap = self.capsule_rect();
@@ -2319,9 +2416,9 @@ impl Dock {
                 Some(c) => wr.left + (c * s).round() as i32,
                 None => (cap.left + cap.right) / 2,
             };
-            ((cx - w / 2).clamp(mon.left + 8, mon.right - w - 8), cap.top - h - (10.0 * s) as i32)
+            (gfx::acotar(cx - w / 2, mon.left + 8, mon.right - w - 8), cap.top - h - (10.0 * s) as i32)
         };
-        let y = y.clamp(mon.top + 8, (mon.bottom - h - 8).max(mon.top + 8));
+        let y = gfx::acotar(y, mon.top + 8, mon.bottom - h - 8);
         self.panel.show(x, y, w, h, PANEL_RADIUS * s);
         if kind == PanelKind::Claude {
             // Por defecto, el tramo en curso de la semana del plan (o hoy).
@@ -2682,7 +2779,6 @@ impl Dock {
                 y += 10.0;
             }
         }
-        let _ = self.panel.glass.end();
     }
 }
 // ---------------------------------------------------------------------------------------------
@@ -2747,7 +2843,7 @@ impl Dock {
         if let Some(b) = self.tray_bmps.get(&icon.icon_gen) {
             return b.clone();
         }
-        let b = self.icons.from_hicon(icon.icon).and_then(|w| unsafe { rt.CreateBitmapFromWicBitmap(&w, None).ok() });
+        let b = self.icons.de_hicon(icon.icon).and_then(|w| unsafe { rt.CreateBitmapFromWicBitmap(&w, None).ok() });
         self.tray_bmps.insert(icon.icon_gen, b.clone());
         b
     }
@@ -2947,7 +3043,6 @@ impl Dock {
             self.fill_poly(&rt, &brush, &[(px + 9.0 * u, cy - 7.0 * u), (px - 1.0 * u, cy), (px + 9.0 * u, cy + 7.0 * u)]);
             self.fill_poly(&rt, &brush, &[(px + 1.0 * u, cy - 7.0 * u), (px - 9.0 * u, cy), (px + 1.0 * u, cy + 7.0 * u)]);
         }
-        let _ = self.panel.glass.end();
     }
 
     /// Alto del centro de control (lógicos).
@@ -3215,7 +3310,6 @@ impl Dock {
                 self.text.draw(&rt, &f, &tip, D2D_RECT_F { left: tc.left + 8.0 * s, top: tc.bottom - 24.0 * s, right: tc.right - 8.0 * s, bottom: tc.bottom - 6.0 * s }, &brush);
             }
         }
-        let _ = self.panel.glass.end();
     }
 
     /// Ratón dentro del panel (reenviado por la ventana del panel).
@@ -3443,8 +3537,8 @@ impl Dock {
                 None => false,
             };
             if hit {
-                if let Some(h) = it.windows.last() {
-                    apps::focus(*h);
+                if let Some(h) = apps::mas_reciente(&it.windows) {
+                    apps::focus(h);
                     return;
                 }
             }
@@ -3489,8 +3583,8 @@ impl Dock {
                 None => false,
             };
             if is_claude {
-                if let Some(h) = it.windows.last() {
-                    apps::focus(*h);
+                if let Some(h) = apps::mas_reciente(&it.windows) {
+                    apps::focus(h);
                     return;
                 }
             }
@@ -3581,7 +3675,8 @@ impl Dock {
                     }
                     if let Some(f) = this.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&hex(accent, 1.0));
-                        let sub = if x.project.is_empty() { state } else { format!("{} · {state}", x.project) };
+                        let quien = if x.codex { "Codex · " } else { "" };
+                        let sub = if x.project.is_empty() { format!("{quien}{state}") } else { format!("{quien}{} · {state}", x.project) };
                         this.text.draw(&rt, &f, &sub, D2D_RECT_F { left: card.left + 36.0 * s, top: card.top + 18.0 * s, right: card.right - 8.0 * s, bottom: card.bottom - 3.0 * s }, &brush);
                     }
                     *y += 40.0 * s;
@@ -3606,7 +3701,6 @@ impl Dock {
                 self.label(&rt, &brush, txt, D2D_RECT_F { left: x0 + 30.0 * s, right: x0 + bw - 6.0 * s, ..br }, 12.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
             }
         }
-        let _ = self.panel.glass.end();
     }
 }
 
@@ -3640,23 +3734,27 @@ impl Dock {
         crate::preview::hide();
         self.menu_x = x;
         let Some(i) = self.hit_test(x) else { return };
-        self.menu_target = Some(i);
+        self.menu_target = Some(item_key(&self.items[i]));
+        // Icono grande de la app para la fila que abre una ventana nueva.
+        let icono = if self.items[i].kind == Kind::App { self.icons.get(&self.items[i].icon_source, 64) } else { None };
         let it = &self.items[i];
         let mut e: Vec<Entry> = Vec::new();
-        let item = |id: usize, label: &str| Entry::Item { id, label: label.to_string(), check: false, danger: false };
+        let item = |id: usize, label: &str| Entry::Item { id, label: label.to_string(), check: false, danger: false, glyph: None };
+        let accion = |id: usize, label: &str, glyph: char, danger: bool| Entry::Item { id, label: label.to_string(), check: false, danger, glyph: Some(glyph) };
         match it.kind {
             Kind::App => {
-                e.push(Entry::Header(it.name.clone()));
+                // Mismo orden que el menú de la barra de Windows: listas de la app, tareas y, abajo,
+                // la propia app, fijar y cerrar.
                 self.menu_windows = it.windows.clone();
                 if it.windows.len() > 1 {
+                    e.push(Entry::Section("Ventanas abiertas".into()));
                     for (k, h) in it.windows.iter().enumerate().take(8) {
                         let mut t = apps::window_title(*h);
                         if t.chars().count() > 34 {
                             t = t.chars().take(33).collect::<String>() + "…";
                         }
-                        e.push(Entry::Item { id: CMD_WIN + k, label: t, check: *h == self.foreground, danger: false });
+                        e.push(Entry::Item { id: CMD_WIN + k, label: t, check: *h == self.foreground, danger: false, glyph: None });
                     }
-                    e.push(Entry::Separator);
                 }
                 // Lista de accesos (como la barra de Windows): fijados y recientes de la app.
                 let app = item_key(it);
@@ -3673,28 +3771,35 @@ impl Dock {
                 self.menu_app = app;
                 self.menu_jumps.clear();
                 for (title, items, pinned) in secs {
+                    let tareas = title == crate::jumplist::TAREAS;
                     e.push(Entry::Section(title));
                     for j in items {
                         let low = format!("{} {}", j.file, j.args).to_lowercase();
-                        let glyph = if low.contains("http") { '\u{E774}' } else if low.contains("--folder-uri") || std::path::Path::new(&j.file).extension().is_none() { '\u{E8B7}' } else { '\u{E8A5}' };
+                        let glyph = if tareas { '\u{E7C3}' } else if low.contains("http") { '\u{E774}' } else if low.contains("--folder-uri") || std::path::Path::new(&j.file).extension().is_none() { '\u{E8B7}' } else { '\u{E8A5}' };
                         e.push(Entry::Jump { id: CMD_JUMP + self.menu_jumps.len(), label: j.title.clone(), pinned, glyph });
                         self.menu_jumps.push(j);
                     }
                 }
-                if !self.menu_jumps.is_empty() {
+                if !e.is_empty() {
                     e.push(Entry::Separator);
                 }
-                e.push(item(CMD_NEW, if it.windows.is_empty() { "Abrir" } else { "Nueva ventana" }));
+                e.push(Entry::App { id: CMD_NEW, label: it.name.clone(), icon: icono });
                 if it.pinned.is_some() {
-                    e.push(item(CMD_UNPIN, "Quitar del dock"));
+                    e.push(accion(CMD_UNPIN, "Quitar del dock", '\u{E77A}', false));
                 } else {
-                    e.push(item(CMD_PIN, "Fijar en el dock"));
+                    e.push(accion(CMD_PIN, "Fijar en el dock", '\u{E718}', false));
                 }
                 if !it.windows.is_empty() {
-                    e.push(Entry::Separator);
-                    let label = if it.windows.len() > 1 { format!("Cerrar las {} ventanas", it.windows.len()) } else { "Cerrar ventana".into() };
-                    e.push(Entry::Item { id: CMD_CLOSE, label, check: false, danger: true });
+                    let label = if it.windows.len() > 1 { format!("Cerrar las {} ventanas", it.windows.len()) } else { "Cerrar ventana".to_string() };
+                    e.push(accion(CMD_CLOSE, &label, '\u{E711}', true));
                 }
+            }
+            Kind::Claude if it.acct.is_some() => {
+                // Otra cuenta: su nombre y su página (el uso detallado es solo de la principal).
+                let id = it.acct.clone().unwrap_or_default();
+                let nombre = self.cuentas.iter().find(|c| c.id == id).map(|c| c.nombre.clone()).unwrap_or(id);
+                e.push(Entry::Header(nombre));
+                e.push(item(CMD_CLAUDE_WEB, if es_codex(it.acct.as_deref()) { "Abrir uso en chatgpt.com" } else { "Abrir uso en claude.ai" }));
             }
             Kind::Claude => {
                 e.push(Entry::Header("Claude".into()));
@@ -3769,7 +3874,15 @@ impl Dock {
             }
             return false;
         }
-        let Some(i) = self.menu_target.take().filter(|i| *i < self.items.len()) else { return id == CMD_QUIT };
+        // Las ventanas se guardaron al abrir el menú: sirven aunque el icono ya no esté.
+        if (CMD_WIN..CMD_WIN + 8).contains(&id) {
+            if let Some(h) = self.menu_windows.get(id - CMD_WIN) {
+                apps::focus(*h);
+            }
+            return false;
+        }
+        let clave = self.menu_target.take();
+        let Some(i) = clave.and_then(|k| self.items.iter().position(|it| item_key(it) == k)) else { return id == CMD_QUIT };
         match id {
             CMD_QUIT => return true,
             CMD_CLAUDE_PANEL => self.open_panel(PanelKind::Claude, i),
@@ -3780,7 +3893,7 @@ impl Dock {
             CMD_TRAY_PANEL => self.open_panel(PanelKind::Tray, i),
             CMD_QUICK => apps::hotkey(&[VK_LWIN, VK_A]),
             CMD_SETTINGS => self.open_settings(i),
-            CMD_CLAUDE_WEB => apps::launch("https://claude.ai/settings/usage"),
+            CMD_CLAUDE_WEB => apps::launch(url_uso(self.items[i].acct.as_deref())),
             CMD_TASKMGR => apps::launch("taskmgr.exe"),
             CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
             CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
@@ -3815,16 +3928,12 @@ impl Dock {
                     self.rebuild_items();
                 }
             }
-            w if (CMD_WIN..CMD_WIN + 8).contains(&w) => {
-                if let Some(h) = self.menu_windows.get(w - CMD_WIN) {
-                    apps::focus(*h);
-                }
-            }
             _ => {}
         }
         false
     }
 }
+
 /// Alinea un rectángulo a píxeles enteros para que los iconos en reposo no salgan borrosos.
 fn snap(r: D2D_RECT_F) -> D2D_RECT_F {
     let w = (r.right - r.left).round();
@@ -3832,4 +3941,17 @@ fn snap(r: D2D_RECT_F) -> D2D_RECT_F {
     let left = r.left.round();
     let top = r.top.round();
     D2D_RECT_F { left, top, right: left + w, bottom: top + h }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagina_de_uso_de_cada_cuenta() {
+        assert!(url_uso(None).contains("claude.ai"));
+        assert!(url_uso(Some("claude:.claude-2")).contains("claude.ai"));
+        assert!(url_uso(Some("codex")).contains("chatgpt.com"));
+        assert!(url_uso(Some("codex:.codex-2")).contains("chatgpt.com"));
+    }
 }

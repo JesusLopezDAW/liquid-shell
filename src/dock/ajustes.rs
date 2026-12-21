@@ -161,7 +161,7 @@ impl Dock {
         }
         self.panel.hide();
         self.cuenta = crate::cuenta::leer();
-        self.cuentas = crate::cuentas::detectar();
+        self.cuentas = crate::cuentas::buscar();
         self.usos = crate::cuentas::USOS.lock().map(|g| g.clone()).unwrap_or_default();
         self.logout_confirm = false;
         self.sw.clear();
@@ -516,7 +516,6 @@ impl Dock {
             let foot = format!("Media desde que arrancó: {} % de CPU · {}", dec(lec.cpu_media, 2), duracion(lec.uptime));
             self.small(&rt, &brush, &foot, D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 68.0 * s, right: rc.right - 14.0 * s, bottom: my + 86.0 * s }, muted);
         }
-        let _ = self.panel.glass.end();
     }
 
     /// Líneas de notas que enseña la tarjeta de versión nueva (0 = no hay tarjeta).
@@ -763,7 +762,7 @@ impl Dock {
         // Textos: el elegido resalta según lo cerca que está la burbuja.
         for (i, t) in labels.iter().enumerate() {
             let near = (1.0 - (x.v - i as f32).abs()).clamp(0.0, 1.0);
-            let c = if gfx::is_light() || near < 0.5 { ink((0.62 + 0.38 * near) * k) } else { ink((0.62 + 0.38 * near) * k) };
+            let c = ink((0.62 + 0.38 * near) * k);
             self.label(rt, brush, t, cell(i as f32), 12.0, if near > 0.5 { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_CENTER, c);
         }
     }
