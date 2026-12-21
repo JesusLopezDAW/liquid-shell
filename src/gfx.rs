@@ -330,6 +330,27 @@ impl Muelle {
     }
 }
 
+/// Losa de color con aspecto de vidrio (como un icono de Mac): degradado, brillo arriba y canto de luz.
+pub fn losa(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radio: f32, s: f32, arriba: D2D1_COLOR_F, abajo: D2D1_COLOR_F) {
+    let rr = |i: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: r.left + i, top: r.top + i, right: r.right - i, bottom: r.bottom - i },
+        radiusX: radio - i,
+        radiusY: radio - i,
+    };
+    let (a, b) = (Vector2 { X: r.left, Y: r.top }, Vector2 { X: r.left, Y: r.bottom });
+    unsafe {
+        if let Some(g) = linear(rt, a, b, &[(0.0, arriba), (1.0, abajo)]) {
+            rt.FillRoundedRectangle(&rr(0.0), &g);
+        }
+        if let Some(g) = linear(rt, a, b, &[(0.0, color(1.0, 1.0, 1.0, 0.28)), (0.5, color(1.0, 1.0, 1.0, 0.0)), (1.0, color(1.0, 1.0, 1.0, 0.0))]) {
+            rt.FillRoundedRectangle(&rr(0.0), &g);
+        }
+        if let Some(g) = linear(rt, a, b, &[(0.0, color(1.0, 1.0, 1.0, 0.70)), (0.5, color(1.0, 1.0, 1.0, 0.10)), (1.0, color(1.0, 1.0, 1.0, 0.25))]) {
+            rt.DrawRoundedRectangle(&rr(0.5 * s), &g, 1.0 * s, None);
+        }
+    }
+}
+
 /// Burbuja de cristal líquido (píldora) en `r`: cuerpo translúcido, brillo arriba, canto de luz
 /// y una sombra suave debajo. `alpha` la funde (0 = invisible).
 pub fn glass_bubble(rt: &ID2D1RenderTarget, r: D2D_RECT_F, s: f32, alpha: f32) {

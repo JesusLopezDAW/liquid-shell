@@ -535,6 +535,11 @@ pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_l
     });
 }
 
+/// ¿Se están viendo las miniaturas? (el dock no se esconde mientras tanto)
+pub fn visible() -> bool {
+    PREVIEW.with(|p| p.try_borrow().ok().and_then(|g| g.as_ref().map(|st| unsafe { IsWindowVisible(st.hwnd).as_bool() })).unwrap_or(false))
+}
+
 pub fn hide() {
     PREVIEW.with(|p| {
         if let Ok(mut g) = p.try_borrow_mut() {

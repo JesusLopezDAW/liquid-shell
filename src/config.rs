@@ -96,6 +96,18 @@ pub fn save_order(order: &[String]) {
     guardar_archivo(&order_path(), &order.join("\n"));
 }
 
+/// Apps fijadas en el menú de inicio, en `inicio.txt`: `lo que se abre<tab>nombre` por línea.
+/// `None` si aún no se ha cambiado nada (salen las fijadas del dock).
+pub fn load_inicio() -> Option<Vec<(String, String)>> {
+    let t = std::fs::read_to_string(path().with_file_name("inicio.txt")).ok()?;
+    Some(t.lines().filter_map(|l| l.split_once('\t')).map(|(a, n)| (a.to_string(), n.to_string())).collect())
+}
+
+pub fn save_inicio(fijas: &[(String, String)]) {
+    let text: String = fijas.iter().map(|(a, n)| format!("{a}\t{}\n", n.replace(['\t', '\n'], " "))).collect();
+    guardar_archivo(&path().with_file_name("inicio.txt"), &text);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Ajustes (panel de Configuración), en `ajustes.txt`: una línea `clave=valor` por opción.
 // Lo que falte o no se entienda toma el valor por defecto, que es como funcionaba antes.
@@ -124,6 +136,8 @@ pub enum Tema {
 pub struct Ajustes {
     /// Botón de inicio en el dock, a la izquierda del todo.
     pub inicio: bool,
+    /// Al pulsarlo, el menú de liquid-shell; si no, el de Windows.
+    pub inicio_propio: bool,
     pub isla: bool,
     pub sistema: bool,
     pub claude: bool,
@@ -145,7 +159,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { inicio: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -182,6 +196,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
         let on = v == "si";
         match k {
             "inicio" => a.inicio = on,
+            "inicio_propio" => a.inicio_propio = on,
             "isla" => a.isla = on,
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
@@ -219,8 +234,9 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "inicio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\ninicio_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.inicio),
+        b(a.inicio_propio),
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),

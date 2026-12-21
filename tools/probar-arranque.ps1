@@ -82,10 +82,17 @@ $resultado = 'no se encontró el dock'
 if ($dock) {
     $y = $dock.B - 28
     $resultado = 'no se encontró el icono'
-    # El primer icono es el botón de inicio: tiene que abrir el menú Inicio, y Escape lo cierra.
+    # El primer icono es el botón de inicio: abre nuestro menú, se busca, se lista todo y Escape lo cierra.
     Mover ($dock.L + 66) $y; Start-Sleep -Milliseconds 700; Captura '3-dock-raton'
-    Clic 2 4; Start-Sleep 2; Captura '3b-inicio'
+    Clic 2 4; Start-Sleep 4; Captura '3b-inicio'
+    $menu = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }
+    if (-not $menu.Vis) { throw 'el botón de inicio no abrió el menú' }
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}'); Start-Sleep 2; Captura '3c-todas'
+    [System.Windows.Forms.SendKeys]::SendWait('12*3'); Start-Sleep 1; Captura '3d-cuenta'
+    [System.Windows.Forms.SendKeys]::SendWait('{BS 4}pa'); Start-Sleep 1; Captura '3e-buscar'
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+    if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape no cerró el menú de inicio' }
+    Vivo 'menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
     # Las apps empiezan después del botón de inicio y su línea.
     for ($x = $dock.L + 121; $x -lt $cx + 40; $x += 44) {

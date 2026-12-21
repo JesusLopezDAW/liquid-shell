@@ -274,12 +274,12 @@ pub fn enum_app_windows(own_pid: u32) -> Vec<AppWindow> {
 // Elementos fijados (barra de tareas de Windows)
 // ---------------------------------------------------------------------------------------------
 
-struct LnkInfo {
-    target: Option<String>,
+pub struct LnkInfo {
+    pub target: Option<String>,
     aumid: Option<String>,
 }
 
-fn resolve_lnk(path: &Path) -> Option<LnkInfo> {
+pub fn resolve_lnk(path: &Path) -> Option<LnkInfo> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let pf: IPersistFile = link.cast().ok()?;

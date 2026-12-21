@@ -335,7 +335,7 @@ pub fn read_clipboard(hwnd: HWND) -> Option<String> {
 }
 
 /// Pone un texto en el portapapeles. `false` si otra app lo tenía ocupado.
-fn write_clipboard(hwnd: HWND, text: &str) -> bool {
+pub fn write_clipboard(hwnd: HWND, text: &str) -> bool {
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
             return false;

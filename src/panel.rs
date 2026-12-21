@@ -18,6 +18,16 @@ const CLASS: PCWSTR = w!("LiquidShellPanel");
 /// Ratón dentro del panel, reenviado al dock: wParam = mensaje original, lParam = coordenadas.
 pub const WM_PANEL_MOUSE: u32 = 0x8000 + 5;
 
+/// Teclado y rueda dentro del panel: wParam = carácter, tecla o giro de la rueda; lParam = mensaje.
+pub const WM_PANEL_TECLA: u32 = 0x8000 + 14;
+
+/// El menú del clic derecho abierto desde el propio panel no debe cerrarlo.
+static MENU_DEL_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn mantener_con_menu() {
+    MENU_DEL_PANEL.store(true, Ordering::Relaxed);
+}
+
 static OWNER: AtomicIsize = AtomicIsize::new(0);
 /// Momento (GetTickCount) en que el panel se cerró por perder el foco.
 static HIDDEN_AT: AtomicU32 = AtomicU32::new(0);
@@ -36,6 +46,9 @@ fn keeps_open(h: HWND) -> bool {
         return false;
     }
     if crate::apps::is_capture_tool(h) || crate::apps::class_name(h) == "#32768" {
+        return true;
+    }
+    if MENU_DEL_PANEL.load(Ordering::Relaxed) && crate::apps::class_name(h) == "LiquidShellMenu" {
         return true;
     }
     let keep = KEEP_PID.load(Ordering::Relaxed);
@@ -83,6 +96,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 if !keeps_open(GetForegroundWindow()) {
                     let _ = KillTimer(Some(hwnd), 1);
                     KEEP_PID.store(0, Ordering::Relaxed);
+                    MENU_DEL_PANEL.store(false, Ordering::Relaxed);
                     if GetForegroundWindow() != hwnd {
                         HIDDEN_AT.store(GetTickCount(), Ordering::Relaxed);
                         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -127,6 +141,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             WM_KEYDOWN if wp.0 == 0x1B => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                LRESULT(0)
+            }
+            WM_CHAR | WM_KEYDOWN | WM_MOUSEWHEEL => {
+                let v = if msg == WM_MOUSEWHEEL { ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as isize as usize } else { wp.0 };
+                let owner = OWNER.load(Ordering::Relaxed);
+                let _ = PostMessageW(Some(HWND(owner as _)), WM_PANEL_TECLA, WPARAM(v), LPARAM(msg as isize));
                 LRESULT(0)
             }
             WM_PAINT => {
@@ -187,6 +207,9 @@ impl Panel {
     /// Coloca el panel (píxeles de pantalla) y le da el foco para que se cierre al hacer clic fuera.
     pub fn show(&mut self, x: i32, y: i32, w: i32, h: i32, radius: f32) {
         let _ = self.glass.resize(w, h, radius);
+        if !self.visible() {
+            self.glass.aparecer();
+        }
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
             let _ = SetForegroundWindow(self.hwnd);

@@ -215,6 +215,29 @@ impl GlassWindow {
         self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius })
     }
 
+    /// La ventana entra fundiéndose y subiendo un poco. Lo anima Windows (composición): aquí no
+    /// hay temporizadores ni se redibuja nada.
+    pub fn aparecer(&self) {
+        if !ANIMAR.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let entrada = || -> Result<()> {
+            let c = self.root.Compositor()?;
+            let curva = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.8 }, Vector2 { X: 0.2, Y: 1.0 })?;
+            for (propiedad, desde, hasta) in [("Opacity", 0.0, 1.0), ("Offset.Y", 10.0, 0.0)] {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(0.0, desde)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, hasta, &curva)?;
+                a.SetDuration(windows::Foundation::TimeSpan { Duration: 1_600_000 })?; // 160 ms
+                self.root.StartAnimation(&windows::core::HSTRING::from(propiedad), &a)?;
+            }
+            Ok(())
+        };
+        if entrada().is_err() {
+            let _ = self.root.SetOpacity(1.0);
+        }
+    }
+
     pub fn size(&self) -> (i32, i32) {
         self.size
     }
@@ -231,6 +254,13 @@ impl GlassWindow {
             Ok(Lienzo { dc, superficie: self.surface_interop.clone() })
         }
     }
+}
+
+static ANIMAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Configuración › Animaciones: si está apagado, `aparecer` no hace nada.
+pub fn animar(on: bool) {
+    ANIMAR.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Dibujo en curso sobre una ventana de cristal.

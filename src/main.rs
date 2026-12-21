@@ -157,6 +157,8 @@ fn no_perder(msg: u32) -> bool {
             | control::WM_CONTROL
             | tray::WM_TRAY
             | panel::WM_PANEL_MOUSE
+            | panel::WM_PANEL_TECLA
+            | dock::WM_INICIO
             | dock::WM_ISLAND
             | menu::WM_MENU_CMD
             | WM_EVENTO
@@ -340,6 +342,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_dock(|d| {
                     d.usar_panel();
                     d.panel_mouse(wp.0 as u32, lo(lp), hi(lp))
+                });
+                LRESULT(0)
+            }
+            panel::WM_PANEL_TECLA => {
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.panel_tecla(lp.0 as u32, wp.0)
+                });
+                LRESULT(0)
+            }
+            dock::WM_INICIO => {
+                with_dock(|d| {
+                    d.usar_panel();
+                    d.inicio_datos()
                 });
                 LRESULT(0)
             }
