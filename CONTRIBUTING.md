@@ -24,6 +24,8 @@ Consejos:
 - Si tienes liquid-shell instalado, ciérralo antes de probar tu versión (clic derecho en el reloj del dock › Salir).
 - La versión instalada corre como administrador; para probar con clics automáticos lanza tu compilación **sin** elevar (Windows bloquea la entrada simulada hacia procesos elevados).
 - `liquid-shell.exe --uso-json archivo.json` guarda los datos de uso de Claude para revisarlos.
+- `liquid-shell.exe --cursor archivo.txt` apunta durante un minuto el estado del cursor y del foco (sin títulos de ventanas).
+- `cargo test` pasa las pruebas y `tools\probar-arranque.ps1` abre el programa, lo usa y hace capturas; las dos se ejecutan solas en cada pull request.
 
 ## Mapa del código
 
@@ -33,7 +35,7 @@ Consejos:
 | `src/dock.rs` | Dock: disposición, dibujo, ratón, paneles (Claude, Productividad, centro de control) |
 | `src/dock/island.rs` | Dynamic Island |
 | `src/usage.rs`, `src/claude.rs` | Uso y límites de Claude |
-| `src/activity.rs` | Sesiones de Claude Code y micrófono/cámara |
+| `src/activity.rs` | Sesiones de Claude Code y Codex, micrófono/cámara |
 | `src/tray.rs` | Bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía a explorer) |
 | `src/media.rs`, `src/audio.rs`, `src/control.rs` | Música, sonido y centro de control |
 | `src/glasswin.rs`, `src/gfx.rs` | Cristal (Windows.UI.Composition) y dibujo (Direct2D) |
@@ -51,7 +53,7 @@ Consejos:
 ## Pull requests
 
 1. Una rama por cambio, con nombre claro (`isla-calendario`, `arreglo-bandeja`).
-2. Comprueba que `cargo build --release` no da avisos.
+2. Comprueba que `cargo build --release` y `cargo clippy --release` no dan avisos y que `cargo test` pasa.
 3. Explica qué cambia y por qué, y añade capturas o un vídeo si toca la interfaz.
 4. Enlaza la issue que resuelve (`Cierra #12`).
 

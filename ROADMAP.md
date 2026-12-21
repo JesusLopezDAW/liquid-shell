@@ -37,22 +37,35 @@
 - **Actualizaciones automáticas** (`src/actualizar.rs`): GitHub Releases al minuto de arrancar y cada 6 h, aviso con botón en la isla, tarjeta en Configuración y botón de cristal en el dock; el instalador acepta `--actualizar`, se lanza fuera de la tarea programada y un `cmd` vigila para volver a arrancar liquid-shell. Diario en `%TEMP%\liquid-shell-instalacion.log`. Diagnóstico: `liquid-shell --version-json archivo`.
 - Arreglos: Discord (apps de Squirrel) ya no sale dos veces; el menú Inicio no añade iconos; el panel de la bandeja no se cierra bajo el menú de clic derecho; "Toda la semana" vuelve al día actual; el reloj abre y cierra el calendario (Win+N); cursor de texto visible en fondos oscuros; liquid-shell y el instalador ya no fallan al cerrarse (salen con `TerminateProcess`); traer ventanas sin `AttachThreadInput`, sin teclas simuladas y sin el modo Alt+Tab (dejaban el cursor invisible); isla con "+N" si trabajan varias sesiones de Claude.
 
-## Pendiente (para la próxima sesión, en orden)
+## Revisión general (21 diciembre 2026, sin publicar)
 
-1. **Cursor invisible en la segunda pantalla** (sigue en la 0.2.8): al traer desde el dock una ventana minimizada que está en la otra pantalla, el cursor no se ve hasta hacer clic. Con liquid-shell cerrado y Alt+Tab va bien. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true). Siguiente prueba: con liquid-shell abierto traerla con Alt+Tab (si falla, es la barra escondida o nuestras ventanas; si no, el clic del dock). Ideas: barra de tareas oculta (Shell_SecondaryTrayWnd), animación de minimizar hacia una barra oculta, foco en una ventana WS_EX_NOACTIVATE. La actualización con el botón ya funciona de principio a fin (0.2.7 y 0.2.8).
-2. **Menú de clic derecho de las apps** del dock más parecido al de Windows (le gusta más el de Windows).
-3. **Botón de Windows personalizado**: icono propio en el dock y, al pulsarlo, un panel nuestro con el widget que elija (falta que diga qué quiere dentro).
-4. **Codex en la isla** junto a Claude (sus sesiones están en `~/.codex/sessions`), con aviso de "ha terminado".
-5. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
-6. Medir el consumo con calma tras todo lo nuevo (esta noche: ~64-67 MB y 0,2-0,5 % de CPU).
-## Próximas tareas
+Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas, arranque con capturas). **Falta verla en el PC de casa**, con dos pantallas y tarjeta gráfica de verdad.
 
-1. ~~Panel de Configuración~~ (hecho: `src/dock/ajustes.rs`; elementos, isla con ventanas maximizadas, cuenta de Claude, tema claro/oscuro/automático, consumo y medidor de memoria, CPU y GPU). Se abre con la rueda del centro de control, el menú de los widgets o `liquid-shell --ajustes`.
-2. **Actualizaciones automáticas**: comprobar GitHub Releases una vez al día, aviso en la isla, notas del parche en Configuración y botón "Actualizar" que descarga y ejecuta el nuevo instalador.
-3. ~~Publicar la primera release~~ (hecho: v0.1.0 publicada; las siguientes con GitHub CLI, ver CLAUDE.md).
-4. Lo que tiene Seelen y aún no: varios monitores, escritorios virtuales, lanzador de apps (buscador), vista previa de ventanas al pasar el ratón, atajos de teclado, temas, idiomas.
-5. Calendario y widgets de escritorio.
-6. Animaciones de Mac en el dock (rebote al abrir apps).
+- **Tarjeta gráfica reiniciada** (controlador nuevo, cuelgue): el dock vuelve a crear sus dibujos en vez de quedarse congelado; sin GPU usa el dibujo por procesador.
+- **Avisos aplazados** (`aplazar` en `src/main.rs`): lo que Windows manda con el dock a medias de otra cosa ya no se pierde (iconos fantasma, clics sin efecto).
+- **Menos CPU**: el borde se vigila sin recorrer todas las ventanas 10 veces por segundo, la isla escondida no se anima, los cambios de título no se vuelven a mirar y las cuentas se buscan fuera del hilo de la interfaz.
+- **Isla**: el portapapeles lleno ya no se corta, no se queda abierta si el ratón se va sin avisar, "Borrar" vale para todas las pantallas.
+- **Dock**: al pulsar una app con varias ventanas trae la última que usaste; con un monitor debajo, el dock escondido ya no aparece en él.
+- **Menú del clic derecho** como el de Windows: ventanas, fijados, recientes, tareas de la app, la app con su icono, fijar y cerrar.
+- **Codex en la isla** y en Productividad, y sesiones de todas las cuentas visibles. Codex no deja escrito cuándo espera permiso, así que ese aviso solo sale con Claude.
+- **Actualizador**: comprueba la huella SHA-256 que publica GitHub antes de abrir el instalador.
+- **Pruebas** (`cargo test`) y comprobación automática en cada pull request (`.github/workflows/comprobar.yml`).
+
+### Qué mirar en pantalla
+
+1. **Cursor invisible**: minimizar una app en la segunda pantalla y traerla desde el dock.
+2. Clic derecho en apps con y sin listas (Chrome, VS Code, Explorador, Discord).
+3. Isla: portapapeles con 8 textos, música con una ventana maximizada, sesión de Codex.
+4. Dock escondido: sale igual de rápido al llevar el ratón abajo, y la isla arriba.
+5. Memoria y CPU en Configuración, frente a la 0.2.8.
+
+## Pendiente (en orden)
+
+1. **Cursor invisible en la segunda pantalla**: hay un cambio por probar. Hipótesis: a la ventana se le daba el foco cuando aún estaba minimizada; ahora se restaura, se le deja activarse sola y solo se le da el foco si no lo toma (`focus` y `seguir_restauracion` en `src/apps.rs`). Si sigue fallando, `liquid-shell --cursor archivo.txt` apunta durante un minuto si el cursor está oculto, suprimido o sin dibujo y qué ventana tiene el foco; comparar con Alt+Tab y con liquid-shell cerrado. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true).
+2. **Botón de Windows personalizado**: icono propio en el dock y, al pulsarlo, un panel nuestro (falta que diga qué quiere dentro).
+3. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
+4. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
+5. Lo que tiene Seelen y aún no: escritorios virtuales, lanzador de apps (buscador), atajos de teclado, temas, idiomas.
+6. Calendario y widgets de escritorio.
 7. Reducir el tamaño del instalador (icono de 256 px en PNG dentro del .ico).
-8. Renombrar la carpeta local del proyecto de `vidrio` a `liquid-shell`.
-9. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.
+8. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.
