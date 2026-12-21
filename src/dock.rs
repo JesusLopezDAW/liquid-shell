@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_A, VK_LWIN, VK_N};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_A, VK_LWIN, VK_N, VK_X};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsIconic, KillTimer,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, WS_THICKFRAME,
@@ -83,6 +83,8 @@ const BOUNCE_H: f32 = 14.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)] // Media: la música vive ahora en la isla
 pub enum Kind {
+    /// Botón de inicio: a la izquierda del todo, antes de una raya. Abre el menú Inicio de Windows.
+    Inicio,
     App,
     Claude,
     System,
@@ -1098,6 +1100,10 @@ impl Dock {
                 items.push(w);
             }
         }
+        if self.cfg.inicio {
+            items.insert(0, Item::widget(Kind::Inicio));
+            prod_start = prod_start.map(|s| s + 1);
+        }
         self.prod = prod_start.map(|s| (s, items.len()));
         if self.cfg.sistema {
             items.push(Item::widget(Kind::System));
@@ -1128,7 +1134,7 @@ impl Dock {
         if anim {
             let cap = self.capsule_rect().left as f32 / s;
             let mut moved = false;
-            for i in 0..self.app_count() {
+            for i in self.primera_app()..self.fin_apps() {
                 let key = item_key(&self.items[i]);
                 match old.iter().find(|(k, _)| *k == key) {
                     Some((_, x)) => {
@@ -1165,10 +1171,16 @@ impl Dock {
     }
 
     /// Apps del grupo principal (las de Productividad van aparte).
-    fn app_count(&self) -> usize {
+    /// Primera app del dock: detrás del botón de inicio, si está.
+    fn primera_app(&self) -> usize {
+        usize::from(self.items.first().is_some_and(|i| i.kind == Kind::Inicio))
+    }
+
+    /// Uno más allá de la última app de la zona de apps (que empieza en `primera_app`).
+    fn fin_apps(&self) -> usize {
         match self.prod {
             Some((s, _)) => s,
-            None => self.items.iter().filter(|i| i.kind == Kind::App).count(),
+            None => self.primera_app() + self.items.iter().filter(|i| i.kind == Kind::App).count(),
         }
     }
 
@@ -1184,7 +1196,11 @@ impl Dock {
 
     /// Centro X del elemento `i` en reposo, relativo a la cápsula en reposo.
     fn base_center(&self, i: usize) -> f32 {
-        let mut sep = if i >= self.app_count() && self.app_count() > 0 { SEP } else { 0.0 };
+        let (ini, fin) = (self.primera_app(), self.fin_apps());
+        let mut sep = if i >= fin && fin > ini { SEP } else { 0.0 };
+        if ini > 0 && i >= ini {
+            sep += SEP; // raya tras el botón de inicio
+        }
         // Raya antes del botón de actualizar (siempre el último).
         if self.items.get(i).is_some_and(|it| it.kind == Kind::Actualizar) {
             sep += SEP;
@@ -1228,12 +1244,12 @@ impl Dock {
             .collect();
         // Reordenar: el icono arrastrado sigue al ratón y los demás se deslizan a su hueco.
         if !self.slide.is_empty() || self.drag.as_ref().is_some_and(|d| d.active) {
-            let apps = self.app_count();
-            for (i, c) in centers.iter_mut().enumerate().take(apps) {
+            let (ini, apps) = (self.primera_app(), self.fin_apps());
+            for (i, c) in centers.iter_mut().enumerate().take(apps).skip(ini) {
                 let key = item_key(&self.items[i]);
                 match &self.drag {
                     Some(d) if d.active && d.key == key => {
-                        let lo = x0 + self.base_center(0);
+                        let lo = x0 + self.base_center(ini);
                         let hi = x0 + self.base_center(apps.saturating_sub(1));
                         *c = (d.x - d.grab).clamp(lo - 8.0, hi + 8.0);
                     }
@@ -1436,7 +1452,7 @@ impl Dock {
         let (key, grab) = (d.key.clone(), d.grab);
         self.cursor_x = lx;
         self.inside = true;
-        let apps = self.app_count();
+        let (ini, apps) = (self.primera_app(), self.fin_apps());
         let Some(from) = self.items.iter().take(apps).position(|it| item_key(it) == key) else {
             self.drag = None;
             return true;
@@ -1444,7 +1460,7 @@ impl Dock {
         // Hueco más cercano al centro del icono arrastrado.
         let x0 = EXTRA_W / 2.0;
         let want = lx - grab;
-        let to = (0..apps)
+        let to = (ini..apps)
             .min_by(|&a, &b| {
                 let da = (x0 + self.base_center(a) - want).abs();
                 let db = (x0 + self.base_center(b) - want).abs();
@@ -1461,7 +1477,7 @@ impl Dock {
                 let k = item_key(&self.items[i]);
                 *self.slide.entry(k).or_insert(0.0) += dir;
             }
-            self.order = self.items.iter().take(apps).map(item_key).collect();
+            self.order = self.items[ini..apps].iter().map(item_key).collect();
             self.hover = Some(to);
         }
         self.start_anim();
@@ -1475,8 +1491,8 @@ impl Dock {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let apps = self.app_count();
-                self.order = self.items.iter().take(apps).map(item_key).collect();
+                let (ini, apps) = (self.primera_app(), self.fin_apps());
+                self.order = self.items[ini..apps].iter().map(item_key).collect();
                 crate::config::save_order(&self.order);
                 // El icono soltado vuelve suavemente a su hueco.
                 if let Some(i) = self.items.iter().position(|it| item_key(it) == d.key) {
@@ -1513,6 +1529,7 @@ impl Dock {
     fn tooltip_text(&self, i: usize) -> String {
         let it = &self.items[i];
         match it.kind {
+            Kind::Inicio => "Inicio".into(),
             Kind::App => {
                 let n = it.windows.len();
                 if n > 1 { format!("{} · {n} ventanas", it.name) } else { it.name.clone() }
@@ -1659,6 +1676,8 @@ impl Dock {
             Kind::Claude => return self.open_panel(PanelKind::Prod, i),
             Kind::Media => return self.open_panel(PanelKind::Media, i),
             Kind::Tray => return self.open_panel(PanelKind::Tray, i),
+            // La tecla Windows abre y cierra el menú Inicio.
+            Kind::Inicio => return apps::hotkey(&[VK_LWIN]),
             Kind::System => return apps::launch("taskmgr.exe"),
             // Win+N abre y cierra el calendario y las notificaciones: pulsar otra vez el reloj lo cierra.
             Kind::Clock => return apps::hotkey(&[VK_LWIN, VK_N]),
@@ -2091,10 +2110,10 @@ impl Dock {
             rt.SetTransform(&base);
 
             let icon_bottom = (HEAD + PAD_Y + ICON) * s;
-            let apps_n = self.app_count();
+            let (ini, apps_n) = (self.primera_app(), self.fin_apps());
 
-            // Rayas divisorias: apps | (Productividad |) widgets, centradas en el hueco entre grupos.
-            let mut cuts: Vec<usize> = Vec::new();
+            // Rayas divisorias: inicio | apps | (Productividad |) widgets, centradas en el hueco entre grupos.
+            let mut cuts: Vec<usize> = vec![ini];
             match self.prod {
                 Some((ps, pe)) => {
                     cuts.push(ps);
@@ -2105,6 +2124,7 @@ impl Dock {
             if self.items.last().is_some_and(|it| it.kind == Kind::Actualizar) {
                 cuts.push(self.items.len() - 1);
             }
+            cuts.dedup();
             for b in cuts {
                 if b == 0 || b >= self.items.len() {
                     continue;
@@ -2158,6 +2178,7 @@ impl Dock {
                         let acct = self.items[i].acct.clone();
                         self.draw_claude(&rt, &brush, rect, k, acct.as_deref())
                     }
+                    Kind::Inicio => self.draw_inicio(&rt, &brush, rect, k),
                     Kind::System => self.draw_system(&rt, &brush, rect, k),
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
                     Kind::Actualizar => self.draw_actualizar(&rt, &brush, rect, k),
@@ -2310,6 +2331,23 @@ impl Dock {
             }
         }
     }
+
+    /// Botón de inicio: casilla de cristal con la ventana de Windows en cuatro losas.
+    fn draw_inicio(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let s = self.scale_dpi * k;
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let (lado, medio) = (8.0 * s, 1.0 * s); // losas de 8 con 2 entre ellas
+        unsafe {
+            brush.SetColor(&ink(0.12));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
+            brush.SetColor(&hex(if gfx::is_light() { 0x0078D4 } else { 0x4CC2FF }, 1.0));
+            for (x, y) in [(cx - medio - lado, cy - medio - lado), (cx + medio, cy - medio - lado), (cx - medio - lado, cy + medio), (cx + medio, cy + medio)] {
+                let losa = D2D_RECT_F { left: x, top: y, right: x + lado, bottom: y + lado };
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: losa, radiusX: 1.5 * s, radiusY: 1.5 * s }, brush);
+            }
+        }
+    }
+
     fn draw_clock(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         let s = self.scale_dpi * k;
         let h = r.bottom - r.top;
@@ -3734,6 +3772,10 @@ impl Dock {
         crate::preview::hide();
         self.menu_x = x;
         let Some(i) = self.hit_test(x) else { return };
+        if self.items[i].kind == Kind::Inicio {
+            // Como en la barra de Windows: el menú de herramientas del sistema (Win+X).
+            return apps::hotkey(&[VK_LWIN, VK_X]);
+        }
         self.menu_target = Some(item_key(&self.items[i]));
         // Icono grande de la app para la fila que abre una ventana nueva.
         let icono = if self.items[i].kind == Kind::App { self.icons.get(&self.items[i].icon_source, 64) } else { None };
@@ -3742,6 +3784,7 @@ impl Dock {
         let item = |id: usize, label: &str| Entry::Item { id, label: label.to_string(), check: false, danger: false, glyph: None };
         let accion = |id: usize, label: &str, glyph: char, danger: bool| Entry::Item { id, label: label.to_string(), check: false, danger, glyph: Some(glyph) };
         match it.kind {
+            Kind::Inicio => return, // tiene el menú de Windows (arriba)
             Kind::App => {
                 // Mismo orden que el menú de la barra de Windows: listas de la app, tareas y, abajo,
                 // la propia app, fijar y cerrar.

@@ -122,6 +122,8 @@ pub enum Tema {
 
 #[derive(Clone, Debug)]
 pub struct Ajustes {
+    /// Botón de inicio en el dock, a la izquierda del todo.
+    pub inicio: bool,
     pub isla: bool,
     pub sistema: bool,
     pub claude: bool,
@@ -143,7 +145,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -179,6 +181,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
         let (k, v) = (k.trim(), v.trim());
         let on = v == "si";
         match k {
+            "inicio" => a.inicio = on,
             "isla" => a.isla = on,
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
@@ -216,7 +219,8 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        b(a.inicio),
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),
