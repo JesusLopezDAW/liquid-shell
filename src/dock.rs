@@ -164,7 +164,7 @@ fn item_key(it: &Item) -> String {
     }
     match &it.key {
         Some(AppKey::Aumid(a)) => format!("aumid:{a}"),
-        Some(AppKey::Exe(e)) => format!("exe:{e}"),
+        Some(AppKey::Exe(e)) => format!("exe:{}", apps::sin_version(e)),
         None => it.icon_source.clone(),
     }
 }

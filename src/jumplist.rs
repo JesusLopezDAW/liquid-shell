@@ -226,11 +226,11 @@ fn clsid_of(g: &[u8]) -> GUID {
 fn custom_for_exe(exe: &str) -> Vec<(String, Vec<JItem>)> {
     let dir = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Recent\CustomDestinations");
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let exe_l = exe.to_lowercase();
+    let exe_l = crate::apps::sin_version(&exe.to_lowercase());
     for e in rd.flatten() {
         let Ok(data) = std::fs::read(e.path()) else { continue };
         let cats = parse_custom(&data);
-        if cats.iter().flat_map(|(_, v)| v).any(|i| i.file.to_lowercase() == exe_l) {
+        if cats.iter().flat_map(|(_, v)| v).any(|i| crate::apps::sin_version(&i.file.to_lowercase()) == exe_l) {
             return cats;
         }
     }
@@ -251,7 +251,7 @@ fn load_all_pins() -> Vec<(String, JItem)> {
             t.lines()
                 .filter_map(|l| {
                     let f: Vec<&str> = l.splitn(4, '\t').collect();
-                    (f.len() == 4).then(|| (f[0].to_string(), JItem { title: f[1].into(), file: f[2].into(), args: f[3].into() }))
+                    (f.len() == 4).then(|| (crate::apps::sin_version(f[0]), JItem { title: f[1].into(), file: f[2].into(), args: f[3].into() }))
                 })
                 .collect()
         })

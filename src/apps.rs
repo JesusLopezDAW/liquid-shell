@@ -51,8 +51,22 @@ impl Pinned {
     pub fn matches(&self, key: &AppKey) -> bool {
         match key {
             AppKey::Aumid(a) => self.aumid.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(a)),
-            AppKey::Exe(e) => self.target_exe.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(e) || squirrel(x, e)),
+            AppKey::Exe(e) => self.target_exe.as_deref().is_some_and(|x| sin_version(x).eq_ignore_ascii_case(&sin_version(e)) || squirrel(x, e)),
         }
+    }
+}
+
+/// Ruta de una app de la Store sin su versión: `...\WindowsApps\Claude_19.9903.1.0_x64__pzs8\app\claude.exe`
+/// pasa a `...\WindowsApps\Claude__pzs8\app\claude.exe`. La carpeta cambia con cada actualización y,
+/// comparando la ruta entera, la app fijada dejaba de reconocer su ventana y salía dos veces.
+pub fn sin_version(exe: &str) -> String {
+    const DIR: &str = "\\windowsapps\\";
+    // to_ascii_lowercase conserva las posiciones (los acentos no cambian de tamaño).
+    let Some(i) = exe.to_ascii_lowercase().find(DIR).map(|i| i + DIR.len()) else { return exe.to_string() };
+    let (paquete, resto) = exe[i..].split_once('\\').unwrap_or((&exe[i..], ""));
+    match (paquete.split_once('_'), paquete.rsplit_once("__")) {
+        (Some((nombre, _)), Some((_, editor))) => format!("{}{nombre}__{editor}\\{resto}", &exe[..i]),
+        _ => exe.to_string(),
     }
 }
 
@@ -567,6 +581,22 @@ pub fn close(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_de_la_store_actualizada() {
+        let p = Pinned {
+            name: "Claude".into(),
+            launch: String::new(),
+            icon_source: String::new(),
+            aumid: None,
+            target_exe: Some(r"c:\program files\windowsapps\claude_19.9903.1.0_x64__pzs8\app\claude.exe".into()),
+        };
+        let ventana = |r: &str| p.matches(&AppKey::Exe(r.into()));
+        assert!(ventana(r"c:\program files\windowsapps\claude_19.39161.4.0_x64__pzs8\app\claude.exe"));
+        assert!(!ventana(r"c:\program files\windowsapps\claude_19.39161.4.0_x64__otro\app\claude.exe"));
+        assert!(!ventana(r"c:\program files\windowsapps\spotify_1.0_x64__pzs8\spotify.exe"));
+        assert_eq!(sin_version(r"C:\Años\app.exe"), r"C:\Años\app.exe");
+    }
 
     #[test]
     fn squirrel_es_la_misma_app() {

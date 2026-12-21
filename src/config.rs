@@ -88,7 +88,7 @@ fn order_path() -> PathBuf {
 
 pub fn load_order() -> Vec<String> {
     std::fs::read_to_string(order_path())
-        .map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        .map(|t| t.lines().filter(|l| !l.is_empty()).map(apps::sin_version).collect())
         .unwrap_or_default()
 }
 
