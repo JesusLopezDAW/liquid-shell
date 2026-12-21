@@ -48,6 +48,7 @@ features = [
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
@@ -78,6 +79,12 @@ features = [
 
 [build-dependencies]
 embed-resource = "3"
+
+[lints.clippy]
+# Solo estilo: aquí se prefiere anidar un `if` a juntar condiciones largas, y las funciones de dibujo
+# llevan muchos datos.
+collapsible_if = "allow"
+too_many_arguments = "allow"
 
 [profile.release]
 opt-level = 3
