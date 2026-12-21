@@ -48,6 +48,8 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 - **Dock**: al pulsar una app con varias ventanas trae la última que usaste; con un monitor debajo, el dock escondido ya no aparece en él.
 - **Menú del clic derecho** como el de Windows: ventanas, fijados, recientes, tareas de la app, la app con su icono, fijar y cerrar.
 - **Codex en la isla** y en Productividad, y sesiones de todas las cuentas visibles. Codex no deja escrito cuándo espera permiso, así que ese aviso solo sale con Claude.
+- **Botón de inicio** a la izquierda del dock, separado por una línea: abre el menú Inicio de Windows (clic derecho, el menú Win+X). Se quita en Configuración.
+- **Apps de la Store** (Claude, Spotify): ya no salen dos veces cuando se actualizan; se comparan sin la versión de su carpeta (`sin_version` en `src/apps.rs`).
 - **Actualizador**: comprueba la huella SHA-256 que publica GitHub antes de abrir el instalador.
 - **Pruebas** (`cargo test`) y comprobación automática en cada pull request (`.github/workflows/comprobar.yml`).
 
@@ -61,8 +63,8 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 
 ## Pendiente (en orden)
 
-1. **Cursor invisible en la segunda pantalla**: hay un cambio por probar. Hipótesis: a la ventana se le daba el foco cuando aún estaba minimizada; ahora se restaura, se le deja activarse sola y solo se le da el foco si no lo toma (`focus` y `seguir_restauracion` en `src/apps.rs`). Si sigue fallando, `liquid-shell --cursor archivo.txt` apunta durante un minuto si el cursor está oculto, suprimido o sin dibujo y qué ventana tiene el foco; comparar con Alt+Tab y con liquid-shell cerrado. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true).
-2. **Botón de Windows personalizado**: icono propio en el dock y, al pulsarlo, un panel nuestro (falta que diga qué quiere dentro).
+1. **Cursor invisible en la segunda pantalla**: hay un cambio por probar. Hipótesis: a la ventana se le daba el foco cuando aún estaba minimizada; ahora se restaura, se le deja activarse sola y solo se le da el foco si no lo toma (`focus` y `seguir_restauracion` en `src/apps.rs`). Si sigue fallando, `liquid-shell --cursor archivo.txt` apunta durante un minuto si el cursor está oculto, suprimido o sin dibujo y qué ventana tiene el foco; comparar con Alt+Tab y con liquid-shell cerrado. Lo que cuenta Jesus de la 0.2.8 (21 dic): el ratón sigue funcionando, pero no se ve. En su PC, Windows tiene activado «Ocultar el puntero al escribir» (pantallas a 180 y 144 Hz, AMD RX 9070 XT): sin comprobar si influye. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true).
+2. **Panel propio del botón de inicio**: el botón ya está y abre el menú de Windows; falta un panel nuestro (falta que diga qué quiere dentro).
 3. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
 4. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
 5. Lo que tiene Seelen y aún no: escritorios virtuales, lanzador de apps (buscador), atajos de teclado, temas, idiomas.
