@@ -27,8 +27,6 @@ jobs:
             target
             instalador/target
           key: cargo-${{ hashFiles('Cargo.lock', 'instalador/Cargo.lock') }}
-      - name: Avisos del compilador y de clippy
-        run: cargo clippy --release --all-targets -- -D warnings
       - name: Pruebas
         run: cargo test --release
       - name: Compilar programa e instalador
@@ -51,3 +49,6 @@ jobs:
           name: liquid-shell-setup
           path: dist/liquid-shell-setup.exe
           retention-days: 14
+      # Al final: una versión nueva de clippy puede traer avisos nuevos sin que nada esté roto.
+      - name: Avisos del compilador y de clippy
+        run: cargo clippy --release --all-targets -- -D warnings

@@ -216,10 +216,7 @@ pub fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
                 return false;
             }
         }
-        if GetWindowTextLengthW(hwnd) == 0 && class != "ApplicationFrameWindow" {
-            return false;
-        }
-        true
+        GetWindowTextLengthW(hwnd) != 0 || class == "ApplicationFrameWindow"
     }
 }
 
