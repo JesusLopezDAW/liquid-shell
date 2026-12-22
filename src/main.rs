@@ -177,6 +177,7 @@ fn no_perder(msg: u32) -> bool {
             | WM_DPICHANGED
             | WM_SETTINGCHANGE
             | WM_LBUTTONUP
+            | WM_MBUTTONUP
             | WM_RBUTTONUP
             | 0x02A3 // WM_MOUSELEAVE
     )
@@ -435,6 +436,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONUP => {
                 with_dock_en(hwnd, |d| d.mouse_up(lo(lp)));
+                LRESULT(0)
+            }
+            WM_MBUTTONUP => {
+                with_dock_en(hwnd, |d| d.mouse_medio(lo(lp)));
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                with_dock_en(hwnd, |d| d.rueda(((wp.0 >> 16) & 0xFFFF) as i16 as i32));
                 LRESULT(0)
             }
             WM_RBUTTONUP => {

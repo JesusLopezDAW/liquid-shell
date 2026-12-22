@@ -9,6 +9,7 @@
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
 
 mod ajustes;
+mod buscador;
 mod calendario;
 mod inicio;
 mod island;
@@ -308,6 +309,8 @@ pub struct Dock {
     /// Cambia cada vez que se rehacen los elementos; cada pantalla recoloca su dock al verlo.
     items_gen: u64,
     gen_visto: u64,
+    /// Giro de la rueda sobre el dock que aún no llega a un paso.
+    giro: i32,
     /// Algo común cambió (datos, tema, orden): repintar también las demás pantallas.
     repintar: bool,
     /// Pantallas conectadas (para la Configuración).
@@ -499,6 +502,7 @@ impl Dock {
             items_gen: 0,
             gen_visto: 0,
             repintar: false,
+            giro: 0,
             n_monitores: 1,
             fs_visto: None,
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
@@ -1715,6 +1719,40 @@ impl Dock {
         self.invalidate();
         let Some(i) = self.hit_test(x).filter(|i| Some(*i) == was) else { return };
         self.activate(i);
+    }
+
+    /// Botón central sobre una app: otra ventana, como en la barra de Windows.
+    pub fn mouse_medio(&mut self, x: i32) {
+        let Some(i) = self.hit_test(x).filter(|i| self.items[*i].kind == Kind::App) else { return };
+        self.otra_ventana(i);
+        self.bounce.insert(item_key(&self.items[i]), Instant::now());
+        if self.cfg.animaciones {
+            self.start_anim();
+        }
+    }
+
+    fn otra_ventana(&self, i: usize) {
+        let it = &self.items[i];
+        apps::launch(&it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone()));
+    }
+
+    /// Rueda sobre el dock o la isla: volumen, de 2 en 2 como las teclas del teclado.
+    pub fn rueda(&mut self, delta: i32) {
+        if !self.cfg.rueda {
+            return;
+        }
+        self.giro += delta;
+        let pasos = self.giro / 120;
+        if pasos == 0 {
+            return;
+        }
+        self.giro -= pasos * 120;
+        let Some((v, _)) = crate::audio::get() else { return };
+        let v = (v * 100.0).round() as i32 + pasos * 2;
+        let v = v.clamp(0, 100);
+        crate::audio::set(v as f32 / 100.0);
+        self.tip.hide();
+        self.island_volumen(v as u32);
     }
 
     fn tooltip_text(&self, i: usize) -> String {
@@ -4273,9 +4311,7 @@ impl Dock {
             }
             CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
             CMD_NEW | CMD_NEW_APP => {
-                let it = &self.items[i];
-                let target = it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone());
-                apps::launch(&target);
+                self.otra_ventana(i);
             }
             CMD_CLOSE => self.menu_windows.iter().for_each(|h| apps::close(*h)),
             CMD_PIN => {

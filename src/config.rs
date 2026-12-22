@@ -172,6 +172,8 @@ pub struct Ajustes {
     pub idioma: usize,
     /// Widgets del escritorio (cuáles y dónde, en `widgets.txt`).
     pub widgets: bool,
+    /// La rueda del ratón sobre el dock o la isla cambia el volumen.
+    pub rueda: bool,
     pub animaciones: bool,
     pub lupa: bool,
     /// Cada cuántos segundos se leen CPU y RAM.
@@ -184,7 +186,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { inicio: true, inicio_propio: true, atajo: false, tecla_win: true, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, acento: 0, idioma: 0, widgets: false, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, atajo: false, tecla_win: true, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, acento: 0, idioma: 0, widgets: false, rueda: true, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -235,6 +237,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
             "claude" => a.claude = on,
             "productividad" => a.productividad = on,
             "idioma" => a.idioma = IDIOMAS.iter().position(|i| *i == v).unwrap_or(0),
+            "rueda_volumen" => a.rueda = on,
             "widgets" => a.widgets = on,
             "animaciones" => a.animaciones = on,
             "lupa" => a.lupa = on,
@@ -270,7 +273,7 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "inicio={}\ninicio_propio={}\natajo_inicio={}\ntecla_windows={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nacento={}\nidioma={}\nwidgets={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\ninicio_propio={}\natajo_inicio={}\ntecla_windows={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nacento={}\nidioma={}\nwidgets={}\nrueda_volumen={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.inicio),
         b(a.inicio_propio),
         b(a.atajo),
@@ -296,6 +299,7 @@ fn ajustes_txt(a: &Ajustes) -> String {
         a.acento,
         IDIOMAS[a.idioma],
         b(a.widgets),
+        b(a.rueda),
         b(a.animaciones),
         b(a.lupa),
         a.refresco,

@@ -108,6 +108,8 @@ enum AlertKind {
     ClaudeWaiting(String, String, &'static str),
     /// Micrófono o cámara empiezan a usarse: (app, es cámara).
     Privacy(String, bool),
+    /// Volumen cambiado con la rueda.
+    Volumen(u32),
     /// Hay una versión nueva de liquid-shell: (versión, primera novedad).
     Version(String, String),
 }
@@ -186,6 +188,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
                 forward(owner, msg, lp);
+                LRESULT(0)
+            }
+            // El dock no usa las coordenadas de la rueda: en su lugar va el giro.
+            WM_MOUSEWHEEL => {
+                forward(owner, msg, LPARAM(((wp.0 >> 16) & 0xFFFF) as i16 as isize));
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP | 0x02A3 /* WM_MOUSELEAVE */ | 0x031D /* WM_CLIPBOARDUPDATE */ => {
@@ -393,7 +400,7 @@ impl Dock {
             Mode::Mini => (self.compact_w(), 0.0),
             Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
-                Some(AlertKind::Copied(_)) => (300.0, 38.0),
+                Some(AlertKind::Copied(_) | AlertKind::Volumen(_)) => (300.0, 38.0),
                 Some(AlertKind::Privacy(..)) => (300.0, 38.0),
                 Some(AlertKind::Song) => (360.0, 64.0),
                 Some(AlertKind::Version(..)) => (400.0, 68.0),
@@ -590,6 +597,19 @@ impl Dock {
         }
     }
 
+    /// La enseña aunque la isla esté abierta (la rueda suele girarse encima); luego vuelve a abrirse.
+    pub(super) fn island_volumen(&mut self, v: u32) {
+        if !self.cfg.isla || !self.con_isla || self.island.mode == Mode::Hidden {
+            return;
+        }
+        self.island.alert = Some(AlertKind::Volumen(v));
+        self.island_set_mode(Mode::Alert);
+        self.island_start_anim();
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_ISLAND_ALERT, 1200, None);
+        }
+    }
+
     pub fn island_alert_done(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_ISLAND_ALERT);
@@ -703,6 +723,7 @@ impl Dock {
         let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
         let hit = self.island.hits.iter().rev().find(|(r, _)| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom).map(|(_, h)| *h);
         match msg {
+            WM_MOUSEWHEEL => self.rueda(lp.0 as i32),
             WM_MOUSEMOVE => {
                 if !self.island.hovering {
                     self.island.hovering = true;
@@ -1205,6 +1226,21 @@ impl Dock {
                 self.glyph(rt, brush, '\u{E73E}', icon_box(18.0 * s), 13.0 * s);
                 self.i_text(rt, brush, "Copiado", D2D_RECT_F { left: a.left + 36.0 * s, right: a.left + 100.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &t, D2D_RECT_F { left: a.left + 100.0 * s, right: a.right - 16.0 * s, ..a }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            }
+            AlertKind::Volumen(v) => {
+                unsafe { brush.SetColor(&fg) };
+                self.glyph(rt, brush, if v == 0 { '\u{E74F}' } else { '\u{E767}' }, icon_box(18.0 * s), 14.0 * s);
+                let pista = D2D_RECT_F { left: a.left + 42.0 * s, top: cy - 3.0 * s, right: a.right - 66.0 * s, bottom: cy + 3.0 * s };
+                let barra = |r| D2D1_ROUNDED_RECT { rect: r, radiusX: 3.0 * s, radiusY: 3.0 * s };
+                unsafe {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * alpha));
+                    rt.FillRoundedRectangle(&barra(pista), brush);
+                    if v > 0 {
+                        brush.SetColor(&fg);
+                        rt.FillRoundedRectangle(&barra(D2D_RECT_F { right: pista.left + (pista.right - pista.left) * v as f32 / 100.0, ..pista }), brush);
+                    }
+                }
+                self.i_text(rt, brush, &format!("{v} %"), D2D_RECT_F { left: a.right - 60.0 * s, right: a.right - 16.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
             }
             AlertKind::Song => {
                 let m = self.media.clone().unwrap_or_default();

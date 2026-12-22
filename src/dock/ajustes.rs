@@ -34,6 +34,7 @@ pub enum Opt {
     Animaciones,
     Lupa,
     Widgets,
+    Rueda,
     /// Mostrar en el dock el widget de la cuenta n (Configuración › Cuentas).
     Cuenta(u8),
 }
@@ -60,7 +61,7 @@ const ROW_H: f32 = 40.0;
 const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
 
-const H_ELEMENTOS: f32 = TITLE_H + 11.0 * ROW_H + 8.0;
+const H_ELEMENTOS: f32 = TITLE_H + 12.0 * ROW_H + 8.0;
 /// Tarjeta de apariencia: el tema y los colores de acento.
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 10.0 + 28.0 + 10.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
@@ -243,7 +244,7 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::TeclaWin, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa, Opt::Widgets];
+        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::TeclaWin, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa, Opt::Widgets, Opt::Rueda];
         opts.extend((0..self.cuentas.len().min(255)).map(|i| Opt::Cuenta(i as u8)));
         for o in opts {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
@@ -291,6 +292,7 @@ impl Dock {
             Opt::Animaciones => self.cfg.animaciones,
             Opt::Lupa => self.cfg.lupa,
             Opt::Widgets => self.cfg.widgets,
+            Opt::Rueda => self.cfg.rueda,
             Opt::Cuenta(i) => self.cuentas.get(i as usize).is_some_and(|c| c.visible),
         }
     }
@@ -319,6 +321,7 @@ impl Dock {
                     Opt::Animaciones => self.cfg.animaciones = !self.cfg.animaciones,
                     Opt::Lupa => self.cfg.lupa = !self.cfg.lupa,
                     Opt::Widgets => self.cfg.widgets = !self.cfg.widgets,
+                    Opt::Rueda => self.cfg.rueda = !self.cfg.rueda,
                     Opt::Cuenta(i) => {
                         if let Some(c) = self.cuentas.get_mut(i as usize) {
                             c.visible = !c.visible;
@@ -470,6 +473,7 @@ impl Dock {
                 (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una"),
                 (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más"),
                 (Opt::Widgets, '\u{E80A}', 0xFF375F, "Widgets del escritorio", "Clic derecho en uno para elegir"),
+                (Opt::Rueda, '\u{E767}', 0xFF453A, "Rueda sobre el dock", "Sube y baja el volumen"),
                 (Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba"),
                 (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock"),
                 (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones"),
