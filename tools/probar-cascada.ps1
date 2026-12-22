@@ -118,6 +118,7 @@ function Llega($ruta, $origen) {
 $mesa = [Environment]::GetFolderPath('Desktop')
 $casa = Join-Path $env:TEMP 'cascada-prueba'
 foreach ($d in "$mesa\Clientes\2025", "$mesa\Clientes\2026\Facturas", "$mesa\Clientes\2026\Fotos", "$mesa\Clientes\Archivo", "$casa\Destino\Dentro") { New-Item -ItemType Directory -Force $d | Out-Null }
+$diario = Join-Path $env:TEMP 'liquid-shell-cascada.log'; Set-Content $diario ''
 Set-Content "$mesa\Factura.txt" 'prueba'; Set-Content "$casa\nota.txt" 'prueba'
 if ($env:GITHUB_ACTIONS) { Get-Process liquid-shell -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
@@ -172,8 +173,9 @@ try {
     if ($quedan.Count -ne 1 -or $quedan[0].Id -ne $p.Id) { throw "quedan $($quedan.Count) procesos de liquid-shell" }
     'Carpetas en cascada: bien en el escritorio y en el Explorador'
 } finally {
+    Get-Content $diario -ErrorAction SilentlyContinue
     [C]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
     Start-Process $Exe -ArgumentList '--quit' -Wait
     if (-not $p.WaitForExit(8000)) { $p.Kill() }
-    Remove-Item "$mesa\Clientes", "$mesa\Factura.txt", $casa -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item "$mesa\Clientes", "$mesa\Factura.txt", $casa, $diario -Recurse -Force -ErrorAction SilentlyContinue
 }

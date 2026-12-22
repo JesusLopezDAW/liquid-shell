@@ -202,6 +202,16 @@ enum Respuesta {
 
 static RESPUESTAS: Mutex<Vec<Respuesta>> = Mutex::new(Vec::new());
 
+/// Diario para averiguar por qué no sale un menú: se escribe solo si el archivo ya existe
+/// (`%TEMP%\liquid-shell-cascada.log`). Apunta pasos, nunca nombres de carpetas ni de ventanas.
+fn apuntar(que: &str) {
+    use std::io::Write;
+    let ruta = std::env::temp_dir().join("liquid-shell-cascada.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(ruta) {
+        let _ = writeln!(f, "{que}");
+    }
+}
+
 fn buscador(rx: Receiver<Pregunta>, inicio: POINT) {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
@@ -209,7 +219,12 @@ fn buscador(rx: Receiver<Pregunta>, inicio: POINT) {
     let uia: Option<IUIAutomation> = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
     for p in rx {
         let r = match p {
-            Pregunta::Bajo(p) => uia.as_ref().and_then(|u| carpeta_en(u, p, inicio)).map(|(ruta, caja)| Respuesta::Carpeta { ruta, caja }),
+            Pregunta::Bajo(p) => {
+                let antes = Instant::now();
+                let r = uia.as_ref().and_then(|u| carpeta_en(u, p, inicio));
+                apuntar(&format!("carpeta bajo el ratón: {} ({} ms)", if r.is_some() { "sí" } else { "no" }, antes.elapsed().as_millis()));
+                r.map(|(ruta, caja)| Respuesta::Carpeta { ruta, caja })
+            }
             Pregunta::Listar { de, ruta } => Some(Respuesta::Lista { de, filas: subcarpetas(&ruta) }),
         };
         if let (Some(r), Ok(mut v)) = (r, RESPUESTAS.lock()) {
@@ -220,21 +235,30 @@ fn buscador(rx: Receiver<Pregunta>, inicio: POINT) {
 
 /// La carpeta del escritorio o del Explorador que hay bajo el punto, y lo que ocupa en pantalla.
 fn carpeta_en(uia: &windows::Win32::UI::Accessibility::IUIAutomation, p: POINT, inicio: POINT) -> Option<(PathBuf, RECT)> {
-    use windows::Win32::UI::Accessibility::UIA_ListItemControlTypeId;
+    use windows::Win32::UI::Accessibility::{IUIAutomationSelectionItemPattern, UIA_ListItemControlTypeId, UIA_SelectionItemPatternId};
     let (ventana, escritorio) = raiz_en(p)?;
     unsafe {
         // Bajo el ratón puede estar el dibujo o el nombre: se sube hasta el elemento de la lista.
         let sube = uia.ControlViewWalker().ok()?;
         let mut e = uia.ElementFromPoint(p).ok()?;
-        for _ in 0..4 {
-            if e.CurrentControlType().ok()? == UIA_ListItemControlTypeId {
+        for paso in 0..6 {
+            let tipo = e.CurrentControlType().ok()?;
+            apuntar(&format!("  elemento {paso}: tipo {}", tipo.0));
+            if tipo == UIA_ListItemControlTypeId {
                 let caja = e.CurrentBoundingRectangle().ok()?;
-                // Lo que se arrastra sigue ahí debajo al empezar: no es un destino.
-                if dentro(&caja, inicio) {
+                // Lo que se arrastra sigue ahí debajo al empezar: no es un destino. No basta con el
+                // sitio: el aviso puede llegar con el ratón ya encima de la carpeta de al lado.
+                let elegido = e
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                    .and_then(|s| s.CurrentIsSelected())
+                    .is_ok_and(|b| b.as_bool());
+                if elegido && dentro(&caja, inicio) {
+                    apuntar("  es lo que se arrastra");
                     return None;
                 }
                 let nombre = e.CurrentName().ok()?.to_string();
-                let bases = if escritorio { escritorios() } else { vec![carpeta_abierta(ventana)?] };
+                let bases = if escritorio { escritorios() } else { carpeta_abierta(ventana).into_iter().collect() };
+                apuntar(&format!("  bases: {}", bases.len()));
                 return bases.iter().find_map(|b| hija(b, &nombre)).map(|r| (r, caja));
             }
             e = sube.GetParentElement(&e).ok()?;
