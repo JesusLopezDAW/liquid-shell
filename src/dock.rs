@@ -121,6 +121,8 @@ enum PanelKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 enum Hit {
+    /// Color de acento (Configuración › Apariencia).
+    Acento(usize),
     MediaPrev,
     MediaPlay,
     MediaNext,
@@ -2497,21 +2499,21 @@ impl Dock {
     fn draw_actualizar(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         use crate::actualizar::Estado;
         let s = self.scale_dpi * k;
-        let (c, a, g) = match &self.act {
-            Estado::Error(_) => (0xFF453A, 1.0, '\u{E7BA}'),
-            Estado::Descargando(_) => (0x0A84FF, 0.45, '\u{E896}'),
-            _ => (0x0A84FF, 1.0, '\u{E896}'),
+        let (c, g) = match &self.act {
+            Estado::Error(_) => (hex(0xFF453A, 1.0), '\u{E7BA}'),
+            Estado::Descargando(_) => (gfx::acento(0.45), '\u{E896}'),
+            _ => (gfx::acento(1.0), '\u{E896}'),
         };
         unsafe {
             brush.SetColor(&ink(0.12));
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
-            brush.SetColor(&hex(c, a));
+            brush.SetColor(&c);
         }
         self.glyph(rt, brush, g, r, 15.0 * s);
         if !matches!(self.act, Estado::Descargando(_)) {
             let p = Vector2 { X: r.right - 4.0 * s, Y: r.top + 4.0 * s };
             unsafe {
-                brush.SetColor(&hex(c, 1.0));
+                brush.SetColor(&c);
                 rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 3.5 * s, radiusY: 3.5 * s }, brush);
             }
         }
@@ -2522,7 +2524,8 @@ impl Dock {
         let s = self.scale_dpi * k;
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let (lado, medio) = (7.0 * s, 1.25 * s);
-        gfx::losa(rt, r, 9.0 * s, s, hex(0x4FC3FF, 1.0), hex(0x1257E0, 1.0));
+        let (arriba, abajo) = gfx::losa_acento();
+        gfx::losa(rt, r, 9.0 * s, s, arriba, abajo);
         // Los cristales pierden un poco de luz hacia abajo a la derecha.
         for (x, y, luz) in [
             (cx - medio - lado, cy - medio - lado, 1.0),
@@ -3306,7 +3309,7 @@ impl Dock {
         let s = self.scale_dpi;
         let fg = ink(1.0);
         let muted = ink(0.58);
-        let blue = hex(0x0A84FF, 1.0);
+        let blue = gfx::acento(1.0);
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
         let gap = CC_GAP * s;
         let icons = self.tray.clone();
@@ -3767,7 +3770,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::Acento(_) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);

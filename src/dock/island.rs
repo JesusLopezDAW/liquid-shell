@@ -1253,22 +1253,22 @@ impl Dock {
                 self.i_text(rt, brush, &sub, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Version(v, nota) => {
-                // Losa azul con la flecha (como el botón del dock), título, novedad y botón.
+                // Losa del color de acento con la flecha (como el botón del dock), título, novedad y botón.
                 let r = icon_box(40.0 * s);
                 unsafe {
-                    brush.SetColor(&hex(0x0A84FF, alpha));
+                    brush.SetColor(&crate::gfx::acento(alpha));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 11.0 * s, radiusY: 11.0 * s }, brush);
-                    brush.SetColor(&color(1.0, 1.0, 1.0, alpha));
+                    brush.SetColor(&crate::gfx::sobre_acento(alpha));
                 }
                 self.glyph(rt, brush, '\u{E896}', r, 18.0 * s);
                 let btn = D2D_RECT_F { left: a.right - 108.0 * s, top: cy - 15.0 * s, right: a.right - 14.0 * s, bottom: cy + 15.0 * s };
                 self.island.hits.push((btn, IHit::Actualizar));
                 let hover = self.island.hover_hit == Some(IHit::Actualizar);
                 unsafe {
-                    brush.SetColor(&hex(0x0A84FF, if hover { 1.0 } else { 0.85 } * alpha));
+                    brush.SetColor(&crate::gfx::acento(if hover { 1.0 } else { 0.85 } * alpha));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: btn, radiusX: 15.0 * s, radiusY: 15.0 * s }, brush);
                 }
-                self.i_text(rt, brush, "Actualizar", btn, 12.5, 700, DWRITE_TEXT_ALIGNMENT_CENTER, color(1.0, 1.0, 1.0, alpha));
+                self.i_text(rt, brush, "Actualizar", btn, 12.5, 700, DWRITE_TEXT_ALIGNMENT_CENTER, crate::gfx::sobre_acento(alpha));
                 let tx = r.right + 12.0 * s;
                 self.i_text(rt, brush, &format!("liquid-shell {v}"), D2D_RECT_F { left: tx, top: cy - 19.0 * s, right: btn.left - 10.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &nota, D2D_RECT_F { left: tx, top: cy, right: btn.left - 10.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);

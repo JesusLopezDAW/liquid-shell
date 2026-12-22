@@ -59,7 +59,8 @@ const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
 
 const H_ELEMENTOS: f32 = TITLE_H + 10.0 * ROW_H + 8.0;
-const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
+/// Tarjeta de apariencia: el tema y los colores de acento.
+const H_SELECTOR: f32 = TITLE_H + SEG_H + 10.0 + 28.0 + 10.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de cuentas: la principal, una fila por cuenta y los botones de sesión.
@@ -128,6 +129,7 @@ impl Dock {
             Tema::Claro => true,
             Tema::Auto => crate::config::windows_light(),
         };
+        gfx::set_acento(gfx::ACENTOS[self.cfg.acento]);
         if light == gfx::is_light() && self.theme_applied {
             return;
         }
@@ -318,6 +320,11 @@ impl Dock {
                     }
                 }
                 self.apply_settings();
+            }
+            Hit::Acento(n) => {
+                self.cfg.acento = n;
+                self.apply_settings();
+                self.invalidate_todas();
             }
             Hit::Seg(Seg::IslaMax, n) => {
                 self.cfg.isla_max = [IslaMax::Esconder, IslaMax::Rayita, IslaMax::Visible][n.min(2)];
@@ -635,12 +642,23 @@ impl Dock {
         };
         let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + TITLE_H * s, right: rc.right - 14.0 * s, bottom: rc.top + (TITLE_H + SEG_H) * s };
         self.segmented(rt, brush, segr, Seg::Tema, &["Oscuro", "Claro", "Automático"], sel, true);
-        let desc = match self.cfg.tema {
-            Tema::Auto => "Sigue el modo de las apps de Windows",
-            Tema::Claro => "Cristal blanco; la isla sigue siendo negra",
-            Tema::Oscuro => "Cristal ahumado, como hasta ahora",
-        };
-        self.small(rt, brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, ink(0.58));
+        // Colores: el elegido lleva un anillo.
+        let (cy, r) = (segr.bottom + 24.0 * s, 9.0 * s);
+        let paso = (segr.right - segr.left) / gfx::ACENTOS.len() as f32;
+        for (n, rgb) in gfx::ACENTOS.into_iter().enumerate() {
+            let c = Vector2 { X: segr.left + (n as f32 + 0.5) * paso, Y: cy };
+            let h = Hit::Acento(n);
+            self.hits.push((D2D_RECT_F { left: c.X - paso / 2.0, top: cy - 14.0 * s, right: c.X + paso / 2.0, bottom: cy + 14.0 * s }, h));
+            let elegido = self.cfg.acento == n;
+            unsafe {
+                brush.SetColor(&hex(rgb, 1.0));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: r, radiusY: r }, brush);
+                if elegido || self.panel_hover == Some(h) {
+                    brush.SetColor(&ink(if elegido { 0.9 } else { 0.35 }));
+                    rt.DrawEllipse(&D2D1_ELLIPSE { point: c, radiusX: r + 3.5 * s, radiusY: r + 3.5 * s }, brush, 1.6 * s, None);
+                }
+            }
+        }
     }
 
     /// Pantallas: dónde salen el dock y la isla (todas, la principal o una en concreto).
@@ -751,7 +769,7 @@ impl Dock {
         let lens = l.v.clamp(0.0, 1.0);
         let track = D2D_RECT_F { left: right - 66.0 * s, top: c.Y - 14.0 * s, right: right - 14.0 * s, bottom: c.Y + 14.0 * s };
         let off = ink(0.16);
-        let on = hex(0x34C759, 1.0);
+        let on = gfx::encendido();
         let mix = |a: f32, b: f32| a + (b - a) * v;
         let (pad, kw, kh) = (3.0 * s, 32.0 * s, 22.0 * s);
         let travel = (track.right - track.left) - pad * 2.0 - kw;
@@ -824,14 +842,14 @@ impl Dock {
         }
     }
 
-    /// Botón en forma de píldora. `kind`: 0 normal, 1 principal (azul), 2 peligro.
+    /// Botón en forma de píldora. `kind`: 0 normal, 1 principal (color de acento), 2 peligro.
     fn button(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, t: &str, h: Hit, kind: u8) {
         let s = self.scale_dpi;
         self.hits.push((r, h));
         let hover = self.panel_hover == Some(h);
         let red = if gfx::is_light() { 0xD93A3A } else { 0xFF6B6B };
         let (fill, txt) = match kind {
-            1 => (hex(0x0A84FF, if hover { 1.0 } else { 0.9 }), color(1.0, 1.0, 1.0, 1.0)),
+            1 => (gfx::acento(if hover { 1.0 } else { 0.9 }), gfx::sobre_acento(1.0)),
             3 => (hex(0xE5484D, if hover { 1.0 } else { 0.9 }), color(1.0, 1.0, 1.0, 1.0)),
             2 => (ink(if hover { 0.16 } else { 0.10 }), hex(red, 1.0)),
             _ => (ink(if hover { 0.16 } else { 0.10 }), ink(1.0)),

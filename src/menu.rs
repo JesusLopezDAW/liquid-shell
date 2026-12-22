@@ -266,7 +266,7 @@ fn draw(st: &mut State) {
                     texto(&mut st.text, label, D2D_RECT_F { left: row.left + x * s, right: row.right - fin * s, ..row }, 13.0, 500, c);
                     if *check {
                         // La ventana que tienes delante.
-                        brush.SetColor(&gfx::hex(if gfx::is_light() { 0x0A84FF } else { 0x4FC3FF }, 1.0));
+                        brush.SetColor(&gfx::acento_fino(1.0));
                         let c = windows_numerics::Vector2 { X: row.right - 14.0 * s, Y: (row.top + row.bottom) / 2.0 };
                         rt.FillEllipse(&windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: c, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                     }

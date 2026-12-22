@@ -157,6 +157,8 @@ pub struct Ajustes {
     /// Isla separada del borde de arriba (flotante) o pegada a él como un notch (integrada).
     pub isla_flotante: bool,
     pub tema: Tema,
+    /// Color de acento: posición en `gfx::ACENTOS`.
+    pub acento: usize,
     pub animaciones: bool,
     pub lupa: bool,
     /// Cada cuántos segundos se leen CPU y RAM.
@@ -169,7 +171,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { inicio: true, inicio_propio: true, atajo: false, tecla_win: true, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, atajo: false, tecla_win: true, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, acento: 0, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -233,6 +235,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
                     _ => Tema::Oscuro,
                 }
             }
+            "acento" => a.acento = v.parse().ok().filter(|n| *n < crate::gfx::ACENTOS.len()).unwrap_or(0),
             "dock_pantallas" => a.dock_pantalla = pantalla(v),
             "isla_pantallas" => a.isla_pantalla = pantalla(v),
             "refresco" => a.refresco = v.parse().ok().filter(|n| [2, 5, 10].contains(n)).unwrap_or(2),
@@ -249,7 +252,7 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "inicio={}\ninicio_propio={}\natajo_inicio={}\ntecla_windows={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\ninicio_propio={}\natajo_inicio={}\ntecla_windows={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nacento={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.inicio),
         b(a.inicio_propio),
         b(a.atajo),
@@ -272,6 +275,7 @@ fn ajustes_txt(a: &Ajustes) -> String {
             Tema::Claro => "claro",
             Tema::Auto => "auto",
         },
+        a.acento,
         b(a.animaciones),
         b(a.lupa),
         a.refresco,
@@ -314,8 +318,8 @@ mod tests {
 
     #[test]
     fn ajustes_raros_toman_el_valor_por_defecto() {
-        let a = leer_ajustes("refresco=0\ntema=morado\nsin igual\notra=cosa\n");
-        assert_eq!(a.refresco, 2);
+        let a = leer_ajustes("refresco=0\nacento=99\ntema=morado\nsin igual\notra=cosa\n");
+        assert_eq!((a.refresco, a.acento), (2, 0));
         assert!(a.tema == Tema::Oscuro && a.isla);
     }
 }

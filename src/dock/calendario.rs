@@ -247,7 +247,7 @@ impl Dock {
                 resalte(self, Zona::Dia(n), rc, 0.0);
                 let redondo = D2D1_ELLIPSE { point: c, radiusX: 15.0 * s, radiusY: 15.0 * s };
                 if n == hoy {
-                    brush.SetColor(&hex(0x0A84FF, 1.0));
+                    brush.SetColor(&gfx::acento(1.0));
                     rt.FillEllipse(&redondo, &brush);
                 } else if n == elegido {
                     brush.SetColor(&ink(0.16));
@@ -256,7 +256,7 @@ impl Dock {
                 let fiesta = festivo(n).is_some();
                 let rojo = if gfx::is_light() { 0xD70015 } else { 0xFF6961 };
                 let mut tinta = if n == hoy {
-                    color(1.0, 1.0, 1.0, 1.0)
+                    gfx::sobre_acento(1.0)
                 } else if fiesta {
                     hex(rojo, 1.0)
                 } else {

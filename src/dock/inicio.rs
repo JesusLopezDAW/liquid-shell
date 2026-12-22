@@ -1225,7 +1225,7 @@ impl Dock {
                     self.text.draw(&rt, &f, "Busca apps y archivos, o escribe una cuenta", D2D_RECT_F { left: campo.left + 6.0 * s, ..campo }, &brush);
                 }
                 if !sel.is_empty() {
-                    brush.SetColor(&hex(0x0A84FF, 0.60));
+                    brush.SetColor(&gfx::acento(0.60));
                     let m = D2D_RECT_F { left: x0 + sel_a, top: caja.top + 9.0 * s, right: x0 + sel_b, bottom: caja.bottom - 9.0 * s };
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: m, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                 }
@@ -1234,7 +1234,7 @@ impl Dock {
                 // Con una casilla elegida o algo seleccionado, sin cursor (como en Windows).
                 if self.ini.parpadeo.is_multiple_of(2) && self.ini.foco.is_none() && sel.is_empty() {
                     let cx = x0 + cur;
-                    brush.SetColor(&hex(if gfx::is_light() { 0x0A84FF } else { 0x4FC3FF }, 1.0));
+                    brush.SetColor(&gfx::acento_fino(1.0));
                     rt.FillRectangle(&D2D_RECT_F { left: cx, top: caja.top + 11.0 * s, right: cx + 1.5 * s, bottom: caja.bottom - 11.0 * s }, &brush);
                 }
                 rt.PopAxisAlignedClip();

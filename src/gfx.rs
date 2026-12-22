@@ -62,6 +62,59 @@ pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
     )
 }
 
+/// Colores de acento que se pueden elegir, como los de macOS. El primero es el de siempre.
+pub const ACENTOS: [u32; 8] = [0x0A84FF, 0xA550F0, 0xFF375F, 0xFF453A, 0xFF9F0A, 0x28B463, 0x1FA8B8, 0x8E8E93];
+static ACENTO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(ACENTOS[0]);
+
+pub fn set_acento(rgb: u32) {
+    ACENTO.store(rgb, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn acento_rgb() -> u32 {
+    ACENTO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Color de acento: botones principales, lo elegido, el día de hoy…
+pub fn acento(a: f32) -> D2D1_COLOR_F {
+    hex(acento_rgb(), a)
+}
+
+/// El acento para líneas finas y textos: más claro sobre el cristal oscuro, más oscuro sobre el blanco.
+pub fn acento_fino(a: f32) -> D2D1_COLOR_F {
+    let (hacia, k) = if is_light() { (0x000000, 0.2) } else { (0xFFFFFF, 0.4) };
+    hex(mezcla(acento_rgb(), hacia, k), a)
+}
+
+/// Texto o dibujo encima del acento: blanco, salvo en los claros (el naranja).
+pub fn sobre_acento(a: f32) -> D2D1_COLOR_F {
+    if claro(acento_rgb()) { color(0.07, 0.07, 0.09, a) } else { color(1.0, 1.0, 1.0, a) }
+}
+
+/// Verde de los interruptores; con un acento que no sea el azul, el elegido (como en macOS).
+pub fn encendido() -> D2D1_COLOR_F {
+    if acento_rgb() == ACENTOS[0] { hex(0x34C759, 1.0) } else { acento(1.0) }
+}
+
+/// Los dos tonos (arriba y abajo) de una losa con el acento, como el botón de inicio.
+pub fn losa_acento() -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    let c = acento_rgb();
+    if c == ACENTOS[0] { (hex(0x4FC3FF, 1.0), hex(0x1257E0, 1.0)) } else { (hex(mezcla(c, 0xFFFFFF, 0.35), 1.0), hex(mezcla(c, 0x000000, 0.3), 1.0)) }
+}
+
+/// `a` con una parte `k` (0 a 1) de `b`.
+fn mezcla(a: u32, b: u32, k: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |rgb, d| {
+        let (x, y) = (((a >> d) & 0xFF) as f32, ((b >> d) & 0xFF) as f32);
+        rgb | (((x + (y - x) * k).round() as u32) << d)
+    })
+}
+
+/// ¿Se lee mejor con texto oscuro encima? (luminosidad percibida)
+fn claro(rgb: u32) -> bool {
+    let c = |d: u32| ((rgb >> d) & 0xFF) as f32 / 255.0;
+    0.299 * c(16) + 0.587 * c(8) + 0.114 * c(0) > 0.64
+}
+
 /// Verde < 50 %, amarillo anaranjado < 80 %, rojo a partir de ahí. En modo claro, tonos más
 /// oscuros para que se lean sobre el cristal blanco.
 pub fn level_color(pct: f32) -> D2D1_COLOR_F {
