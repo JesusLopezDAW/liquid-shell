@@ -309,6 +309,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 crate::apps::launch("ms-screenclip:");
                 Some(LRESULT(0))
             }
+            WM_CLOSE => {
+                close(st); // Alt+F4: Windows destruiría la ventana
+                Some(LRESULT(0))
+            }
             WM_KEYDOWN if wp.0 == 0x1B => {
                 close(st);
                 Some(LRESULT(0))

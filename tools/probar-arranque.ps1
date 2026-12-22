@@ -45,6 +45,11 @@ function Ventanas($procId) {
         $true }, [IntPtr]::Zero) | Out-Null
     $script:lista
 }
+function Teclas($t) { [System.Windows.Forms.SendKeys]::SendWait($t); Start-Sleep -Milliseconds 700 }
+function Comprobar($que, $espero) {
+    $hay = Get-Clipboard
+    if ($hay -cne $espero) { Captura 'fallo-buscador'; throw "Buscador, ${que}: se esperaba '$espero' y hay '$hay'" }
+}
 $p = $null
 function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $paso (código $($p.ExitCode))" } }
 
@@ -87,10 +92,23 @@ if ($dock) {
     Clic 2 4; Start-Sleep 4; Captura '3b-inicio'
     $menu = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }
     if (-not $menu.Vis) { throw 'el botón de inicio no abrió el menú' }
-    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}'); Start-Sleep 2; Captura '3c-todas'
-    [System.Windows.Forms.SendKeys]::SendWait('12*3'); Start-Sleep 1; Captura '3d-cuenta'
-    [System.Windows.Forms.SendKeys]::SendWait('{BS 4}pa'); Start-Sleep 1; Captura '3e-buscar'
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
+    Teclas '{DOWN}{RIGHT}'; Captura '3c-flechas'
+    # El buscador es un cuadro de texto: seleccionar, copiar, cortar, pegar y deshacer.
+    Teclas 'hola que tal'
+    Teclas '^a^c'; Captura '3d-seleccion'
+    Comprobar 'Ctrl+A y Ctrl+C' 'hola que tal'
+    Teclas '{END}^+{LEFT}^x'; Comprobar 'Ctrl+Mayús+izquierda y Ctrl+X' 'tal'
+    Teclas '^z^a^c'; Comprobar 'Ctrl+Z' 'hola que tal'
+    Teclas '{HOME}^{DEL}^v^a^c'; Comprobar 'Ctrl+Supr y Ctrl+V' 'hola que talque tal'
+    Mover ($menu.L + 66) ($menu.T + 40); Clic 2 4; Clic 2 4; Start-Sleep -Milliseconds 300
+    Teclas '^c'; Comprobar 'doble clic' 'hola'
+    Teclas '^a12*3'; Captura '3e-cuenta'
+    Teclas '^apa'; Captura '3f-buscar'
+    # Escape borra lo escrito y el siguiente cierra.
+    Teclas '{ESC}'
+    Mover ($menu.R - 78) ($menu.T + 88); Start-Sleep -Milliseconds 300; Clic 2 4; Start-Sleep 2; Captura '3g-todas'
+    if (-not (Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape cerró el menú con texto escrito' }
+    Teclas '{ESC}'; Start-Sleep 1
     if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape no cerró el menú de inicio' }
     Vivo 'menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1

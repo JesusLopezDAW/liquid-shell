@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 
 use crate::glasswin::{Comp, GlassWindow};
 
@@ -19,7 +19,33 @@ const CLASS: PCWSTR = w!("LiquidShellPanel");
 pub const WM_PANEL_MOUSE: u32 = 0x8000 + 5;
 
 /// Teclado y rueda dentro del panel: wParam = carácter, tecla o giro de la rueda; lParam = mensaje.
+/// Con las teclas van `MAYUS` y `CTRL` si estaban pulsadas.
 pub const WM_PANEL_TECLA: u32 = 0x8000 + 14;
+pub const MAYUS: usize = 1 << 40;
+pub const CTRL: usize = 1 << 41;
+
+/// Escape lo atiende el dock (borra lo escrito) en vez de cerrar el panel.
+static ESCAPE_PROPIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// El ratón está sobre texto que se puede seleccionar.
+static SOBRE_TEXTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn escape_propio(si: bool) {
+    ESCAPE_PROPIO.store(si, Ordering::Relaxed);
+}
+
+fn poner_cursor() {
+    unsafe {
+        let cual = if SOBRE_TEXTO.load(Ordering::Relaxed) { IDC_IBEAM } else { IDC_ARROW };
+        SetCursor(LoadCursorW(None, cual).ok());
+    }
+}
+
+/// Cursor de texto o flecha.
+pub fn sobre_texto(si: bool) {
+    if SOBRE_TEXTO.swap(si, Ordering::Relaxed) != si {
+        poner_cursor();
+    }
+}
 
 /// El menú del clic derecho abierto desde el propio panel no debe cerrarlo.
 static MENU_DEL_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -139,12 +165,24 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 crate::apps::launch("ms-screenclip:");
                 LRESULT(0)
             }
-            WM_KEYDOWN if wp.0 == 0x1B => {
+            // Alt+F4 cierra el panel; sin esto Windows destruía la ventana y no volvía a abrirse ninguno.
+            WM_CLOSE => {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                forward(0x02A3, LPARAM(0));
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) == 1 => {
+                poner_cursor();
+                LRESULT(1)
+            }
+            // Alt con una letra: que no pite.
+            WM_SYSCHAR => LRESULT(0),
+            WM_KEYDOWN if wp.0 == 0x1B && !ESCAPE_PROPIO.load(Ordering::Relaxed) => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 LRESULT(0)
             }
             WM_CHAR | WM_KEYDOWN | WM_MOUSEWHEEL => {
-                let v = if msg == WM_MOUSEWHEEL { ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as isize as usize } else { wp.0 };
+                let v = if msg == WM_MOUSEWHEEL { ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as isize as usize } else { (wp.0 & 0xFFFF_FFFF) | modificadores() };
                 let owner = OWNER.load(Ordering::Relaxed);
                 let _ = PostMessageW(Some(HWND(owner as _)), WM_PANEL_TECLA, WPARAM(v), LPARAM(msg as isize));
                 LRESULT(0)
@@ -158,6 +196,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
+}
+
+fn modificadores() -> usize {
+    let baja = |vk: i32| unsafe { GetKeyState(vk) } < 0;
+    (if baja(0x10) { MAYUS } else { 0 }) | (if baja(0x11) { CTRL } else { 0 })
 }
 
 impl Panel {

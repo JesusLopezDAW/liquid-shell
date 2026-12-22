@@ -61,7 +61,7 @@ pub const TIMER_PANEL_ANIM: usize = 10;
 /// Comprobación agrupada de ventanas encima (ráfagas de eventos de juegos, parpadeos).
 pub const TIMER_OVERLAP: usize = 12;
 pub use ajustes::TIMER_METER;
-pub use inicio::WM_INICIO;
+pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
 // Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
@@ -2566,6 +2566,10 @@ impl Dock {
 
     fn draw_panel(&mut self) {
         self.hits.clear();
+        crate::panel::escape_propio(self.panel_kind == Some(PanelKind::Inicio) && self.inicio_escribiendo());
+        if self.panel_kind != Some(PanelKind::Inicio) {
+            crate::panel::sobre_texto(false);
+        }
         match self.panel_kind {
             Some(PanelKind::Claude) => self.draw_claude_panel(),
             Some(PanelKind::Prod) => self.draw_prod_panel(),
@@ -3385,6 +3389,9 @@ impl Dock {
         let hit = self.hits.iter().rev().find(|(r, _)| contains(r, fx, fy)).map(|(_, h)| *h);
         match msg {
             WM_MOUSEMOVE => {
+                if self.inicio_arrastrar(fx) {
+                    return;
+                }
                 if self.vol_drag {
                     self.set_volume_at(fx);
                     return;
@@ -3395,6 +3402,7 @@ impl Dock {
                 }
                 if hit != self.panel_hover {
                     self.panel_hover = hit;
+                    crate::panel::sobre_texto(hit == Some(Hit::Ini(inicio::Zona::Campo)));
                     if let Some(Hit::Ini(z)) = hit {
                         self.inicio_encima(z);
                     }
@@ -3410,6 +3418,7 @@ impl Dock {
                 }
             }
             WM_LBUTTONDOWN => {
+                self.inicio_apretar(hit, fx, false);
                 if hit == Some(Hit::VolBar) {
                     self.vol_drag = true;
                     self.set_volume_at(fx);
@@ -3427,6 +3436,9 @@ impl Dock {
                     self.set_brightness_at(fx, true);
                     return;
                 }
+                if !self.inicio_soltar(hit) {
+                    return;
+                }
                 if let Some(h) = hit {
                     self.panel_action(h, false, false);
                 }
@@ -3440,6 +3452,7 @@ impl Dock {
                 }
             }
             WM_LBUTTONDBLCLK => {
+                self.inicio_apretar(hit, fx, true);
                 if let Some(h @ Hit::Tray(_)) = hit {
                     self.panel_action(h, false, true);
                 }

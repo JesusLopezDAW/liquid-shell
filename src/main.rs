@@ -9,6 +9,7 @@ mod activity;
 mod actualizar;
 mod apps;
 mod audio;
+mod campo;
 mod claude;
 mod dock;
 mod gfx;
@@ -423,6 +424,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     dock::TIMER_ANIM => {
                         with_dock_en(hwnd, |d| d.tick());
+                    }
+                    dock::TIMER_CURSOR => {
+                        with_dock(|d| {
+                            d.usar_panel();
+                            d.inicio_parpadeo()
+                        });
                     }
                     dock::TIMER_EDGE => {
                         with_dock(|d| d.vigilar_borde());
