@@ -284,32 +284,59 @@ fn escritorios() -> Vec<PathBuf> {
 
 /// Carpeta abierta en una ventana del Explorador (en su pestaña activa).
 fn carpeta_abierta(ventana: HWND) -> Option<PathBuf> {
-    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoTaskMemFree, IServiceProvider};
+    use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, IServiceProvider};
     use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::Shell::{
-        IFolderView, IPersistFolder2, IShellBrowser, IShellWindows, SHGetPathFromIDListW, SID_STopLevelBrowser, ShellWindows,
-    };
+    use windows::Win32::UI::Shell::{IShellBrowser, IShellWindows, IWebBrowser2, SID_STopLevelBrowser, ShellWindows};
     unsafe {
         // Cada pestaña es una ventana hija; la activa es la primera.
         let pestana = FindWindowExW(Some(ventana), None, w!("ShellTabWindowClass"), None).ok();
-        let lista: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
-        for i in 0..lista.Count().ok()? {
+        let lista: IShellWindows = match CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER) {
+            Ok(l) => l,
+            Err(e) => {
+                apuntar(&format!("  sin lista de ventanas: {}", e.code().0));
+                return None;
+            }
+        };
+        let n = lista.Count().ok()?;
+        apuntar(&format!("  ventanas del Explorador: {n}; pestaña: {}", pestana.is_some()));
+        for i in 0..n {
             let Ok(d) = lista.Item(&VARIANT::from(i)) else { continue };
-            let Ok(b) = d.cast::<IServiceProvider>().and_then(|s| s.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)) else { continue };
-            let Ok(h) = b.GetWindow() else { continue };
-            if h != ventana && Some(h) != pestana {
+            let Ok(w) = d.cast::<IWebBrowser2>() else { continue };
+            if w.HWND().ok().is_none_or(|h| h.0 != ventana.0 as isize) {
                 continue;
             }
-            let vista: IFolderView = b.QueryActiveShellView().ok()?.cast().ok()?;
-            let pidl = vista.GetFolder::<IPersistFolder2>().ok()?.GetCurFolder().ok()?;
-            let mut ruta = [0u16; 260];
-            let ok = SHGetPathFromIDListW(pidl, &mut ruta).as_bool();
-            CoTaskMemFree(Some(pidl as _));
-            let n = ruta.iter().position(|c| *c == 0)?;
-            return (ok && n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&ruta[..n])));
+            // Todas las pestañas dan la misma ventana: la activa se reconoce por la suya.
+            let suya = d
+                .cast::<IServiceProvider>()
+                .and_then(|s| s.QueryService::<IShellBrowser>(&SID_STopLevelBrowser))
+                .and_then(|b| b.GetWindow());
+            apuntar(&format!("  pestaña {i}: {:?}", suya.as_ref().map(|h| Some(*h) == pestana || *h == ventana).map_err(|e| e.code().0)));
+            let vale = match suya {
+                Ok(h) => Some(h) == pestana || h == ventana,
+                // Sin respuesta solo se sabe cuál es si no hay más pestañas.
+                Err(_) => FindWindowExW(Some(ventana), pestana, w!("ShellTabWindowClass"), None).is_err(),
+            };
+            if !vale {
+                continue;
+            }
+            let ruta = w.LocationURL().ok().and_then(|u| ruta_de(&u));
+            apuntar(&format!("  con ruta: {}", ruta.is_some()));
+            return ruta;
         }
     }
     None
+}
+
+/// `file:///C:/Mis%20cosas` como ruta. Sitios que no son carpetas (Inicio, Este equipo) no dan ninguna.
+fn ruta_de(url: &windows::core::BSTR) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::PathCreateFromUrlW;
+    if !url.to_string().starts_with("file:") {
+        return None;
+    }
+    let mut v = [0u16; 2084];
+    let mut n = v.len() as u32;
+    unsafe { PathCreateFromUrlW(&HSTRING::from(url.to_string()), windows::core::PWSTR(v.as_mut_ptr()), &mut n, 0).ok()? };
+    (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&v[..n as usize])))
 }
 
 const OCULTO: u32 = 0x2;
@@ -995,6 +1022,14 @@ mod tests {
         assert_eq!(situar(caja(100, 80, 300, 200), 200, 150, zona, true, 6), (300, 74, false));
         // Abajo del todo sube lo justo.
         assert_eq!(situar(caja(10, 650, 90, 700), 200, 150, zona, false, 6).1, 550);
+    }
+
+    #[test]
+    fn ruta_de_una_ventana_del_explorador() {
+        assert_eq!(ruta_de(&"file:///C:/Mis%20cosas/Año".into()), Some(PathBuf::from(r"C:\Mis cosas\Año")));
+        assert_eq!(ruta_de(&"file://servidor/fotos".into()), Some(PathBuf::from(r"\\servidor\fotos")));
+        assert_eq!(ruta_de(&"".into()), None);
+        assert_eq!(ruta_de(&"::{679F85CB-0220-4080-B29B-5540CC05AAB6}".into()), None);
     }
 
     #[test]
