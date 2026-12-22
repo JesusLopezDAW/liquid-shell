@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice, IDXGIDevice3};
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositionGraphicsDeviceInterop, ICompositorDesktopInterop, ICompositorInterop,
 };
@@ -105,6 +105,18 @@ impl Comp {
     /// perdido y nada nuevo se pinta. La consulta es barata, vale para cada segundo.
     pub fn gpu_perdida(&self) -> bool {
         GPU_PERDIDA.get() || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// El controlador gráfico y los montones de Windows guardan para reutilizar la memoria de lo
+    /// último que se hizo: se les pide que la suelten. Solo al cerrar un panel.
+    ///
+    /// Sin `ID2D1Device::ClearResources`: con una AMD cada llamada dejaba unos 2 MB ocupados que no
+    /// volvían nunca (medido el 22 de diciembre: 115 MB tras 30 paneles, y 66 sin ella).
+    pub fn soltar_memoria(&self) {
+        if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
+            unsafe { d.Trim() };
+        }
+        crate::sysinfo::soltar_montones();
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen
