@@ -321,6 +321,8 @@ pub struct Dock {
     /// Última comprobación completa y si el ratón andaba junto a un borde (ver `vigilar_borde`).
     overlap_at: Instant,
     borde_cerca: bool,
+    /// Dónde estaba el ratón y desde cuándo (ver `cada_borde`).
+    raton_en: (POINT, Instant),
     /// Última vez que el ratón estuvo en el dock o en el borde que lo saca (ver `GRACIA`).
     raton_visto: Option<Instant>,
     /// Hay un juego (o vídeo) a pantalla completa: todas las ventanas de liquid-shell se ocultan
@@ -523,6 +525,7 @@ impl Dock {
             menu_target: None,
             overlap_at: Instant::now(),
             borde_cerca: false,
+            raton_en: (POINT::default(), Instant::now()),
             raton_visto: None,
             ini: Default::default(),
             menu_windows: Vec::new(),
@@ -730,8 +733,9 @@ impl Dock {
 
     pub fn media_updated_todas(&mut self) {
         self.usar_panel();
-        self.media_updated();
-        self.en_otras(|d| d.island_data_changed());
+        if self.media_updated() {
+            self.en_otras(|d| d.island_data_changed());
+        }
     }
 
     pub fn activity_changed_todas(&mut self) {
@@ -1098,10 +1102,20 @@ impl Dock {
         }
     }
 
-    pub fn media_updated(&mut self) {
+    /// Devuelve `false` si solo ha cambiado por dónde va la canción: los navegadores lo avisan a
+    /// cada momento y fuera del panel de música no se ve.
+    fn media_updated(&mut self) -> bool {
         let m = self.media_shared.lock().ok().and_then(|g| g.clone());
         let changed_presence = m.is_some() != self.media.is_some();
+        let que = |m: &Option<media::Media>| m.as_ref().map(|m| (m.title.clone(), m.artist.clone(), m.source.clone(), m.playing, m.thumb_id));
+        let igual = que(&m) == que(&self.media);
         self.media = m;
+        if igual {
+            if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
+                self.draw_panel();
+            }
+            return false;
+        }
         if changed_presence {
             self.rebuild_items();
         }
@@ -1110,6 +1124,7 @@ impl Dock {
         if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
             self.draw_panel();
         }
+        true
     }
 
     /// Cada segundo, con el panel de música abierto: avanza la barra de progreso.
@@ -1982,6 +1997,12 @@ impl Dock {
         HWND::default()
     }
 
+    /// Cada cuánto se mira el borde: `ms`, o más despacio si el ratón lleva un rato quieto (viendo
+    /// un vídeo, escribiendo): nadie va a sacar el dock y son menos veces despertando al procesador.
+    fn cada_borde(&self, ms: u32) -> u32 {
+        if self.raton_en.1.elapsed() < RATON_QUIETO { ms } else { 300 }
+    }
+
     /// Temporizador del borde (cada 100-150 ms con una ventana encima). Recorrer todas las ventanas
     /// cada vez costaba CPU sin necesidad: se hace si el ratón anda junto a un borde, si cambió la
     /// ventana activa y, por si acaso, una vez por segundo.
@@ -1989,6 +2010,12 @@ impl Dock {
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
+        }
+        let mut movido = false;
+        if p != self.raton_en.0 {
+            // Al volver a moverse, el temporizador recupera su ritmo (lo pone `update_overlap`).
+            movido = self.raton_en.1.elapsed() >= RATON_QUIETO;
+            self.raton_en = (p, Instant::now());
         }
         let mut cerca = false;
         self.en_todas(|d| {
@@ -1998,7 +2025,7 @@ impl Dock {
         });
         let antes = std::mem::replace(&mut self.borde_cerca, cerca);
         let otra = unsafe { GetForegroundWindow() } != self.foreground;
-        if cerca || antes || otra || self.overlap_at.elapsed().as_millis() >= 1000 {
+        if cerca || antes || otra || movido || self.overlap_at.elapsed().as_millis() >= 1000 {
             self.update_overlap();
         }
     }
@@ -2126,7 +2153,7 @@ impl Dock {
             // Sin dock aquí: el temporizador del borde puede hacer falta igual (isla escondida).
             unsafe {
                 if vigila && tapado {
-                    SetTimer(Some(self.hwnd), TIMER_EDGE, 120, None);
+                    SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(120), None);
                 } else {
                     let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
                 }
@@ -2144,9 +2171,9 @@ impl Dock {
         // Un solo temporizador basta: mira todas las pantallas.
         unsafe {
             if vigila && self.hidden && !fullscreen {
-                SetTimer(Some(self.hwnd), TIMER_EDGE, 100, None);
+                SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(100), None);
             } else if vigila && tapado && !fullscreen {
-                SetTimer(Some(self.hwnd), TIMER_EDGE, 150, None);
+                SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(150), None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
             }
@@ -4283,6 +4310,8 @@ impl Dock {
 
 /// Lo que el dock espera a esconderse después de que el ratón salga de él.
 const GRACIA: std::time::Duration = std::time::Duration::from_millis(600);
+/// Sin moverse este rato, el ratón se da por quieto (ver `cada_borde`).
+const RATON_QUIETO: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// ¿El ratón saca el dock o lo mantiene a la vista? Escondido, solo cuenta tocar el borde de abajo.
 /// A la vista cuentan la cápsula con lo que crece al ampliarse y toda la franja hasta el borde:

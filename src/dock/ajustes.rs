@@ -453,7 +453,7 @@ impl Dock {
             let rows = [
                 (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock"),
                 (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),
-                (Opt::TeclaWin, '\u{E782}', 0x5856D6, "Tecla Windows", win),
+                (Opt::TeclaWin, '\u{F0E2}', 0x5856D6, "Tecla Windows", win),
                 (Opt::Atajo, '\u{E765}', 0x5E5CE6, "Atajo Alt + Espacio", atajo),
                 (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una"),
                 (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más"),
