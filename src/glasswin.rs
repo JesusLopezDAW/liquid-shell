@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice, IDXGIDevice3};
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositionGraphicsDeviceInterop, ICompositorDesktopInterop, ICompositorInterop,
 };
@@ -102,6 +102,14 @@ impl Comp {
     /// perdido y nada nuevo se pinta. La consulta es barata, vale para cada segundo.
     pub fn gpu_perdida(&self) -> bool {
         GPU_PERDIDA.get() || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// El controlador gráfico guarda para reutilizar la memoria de lo último que se dibujó: se le
+    /// pide que la suelte. Solo al cerrar un panel; lo que haga falta se vuelve a crear solo.
+    pub fn soltar_memoria(&self) {
+        if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
+            unsafe { d.Trim() };
+        }
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen
@@ -206,6 +214,16 @@ impl GlassWindow {
         let _ = &self.root;
         let _ = &self.surface;
         Ok(())
+    }
+
+    /// Suelta la superficie (con la ventana escondida). `resize` la recupera, pero vacía: hay que
+    /// volver a dibujar. Devuelve si había algo que soltar.
+    pub fn soltar(&mut self) -> bool {
+        if self.size.0 <= 1 && self.size.1 <= 1 {
+            return false;
+        }
+        self.size = (1, 1);
+        unsafe { self.surface_interop.Resize(SIZE { cx: 1, cy: 1 }) }.is_ok()
     }
 
     /// Coloca la cápsula de cristal dentro de la ventana (píxeles).

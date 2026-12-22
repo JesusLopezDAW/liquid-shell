@@ -173,6 +173,12 @@ Vivo 'dock'
 # Configuración
 Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'
 Vivo 'configuración'
+# Con el panel cerrado, la memoria de su dibujo se suelta en la siguiente vuelta del reloj.
+$p.Refresh(); $abierto = $p.PrivateMemorySize64 / 1MB
+Teclas '{ESC}'; Start-Sleep 6; $p.Refresh()
+"RAM privada con Configuración abierta {0:N1} MB | cerrada {1:N1} MB" -f $abierto, ($p.PrivateMemorySize64 / 1MB) | Tee-Object (Join-Path $Salida 'consumo.txt') -Append
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6b-configuracion-otra-vez'
+Vivo 'configuración otra vez'
 
 # Cierre limpio
 Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue

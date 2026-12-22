@@ -1010,6 +1010,10 @@ impl Dock {
         self.ram = ram;
         self.clock = clock;
         self.recuperar_gpu();
+        // Un panel cerrado no guarda su dibujo (varios MB): al abrirlo se pinta de nuevo entero.
+        if !self.panel.visible() && self.panel.glass.soltar() {
+            self.comp.soltar_memoria();
+        }
         // Por si se perdió el aviso de cierre de alguna ventana: que no quede un icono fantasma.
         let antes = self.windows.len();
         self.windows.retain(|w| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(w.hwnd)).as_bool() });
