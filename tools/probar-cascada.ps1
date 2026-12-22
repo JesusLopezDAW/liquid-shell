@@ -18,6 +18,13 @@ public class C {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr d, string c, string t);
+  static string Clase(IntPtr h) { var s = new StringBuilder(100); GetClassName(h, s, 100); return s.ToString(); }
+  // Lista de iconos del escritorio: cuelga de Progman o de una WorkerW, según la versión de Windows.
+  public static IntPtr Iconos() { IntPtr v = IntPtr.Zero; EnumWindows((h, l) => { var c = Clase(h); if (c != "Progman" && c != "WorkerW") return true;
+      var d = FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null); if (d != IntPtr.Zero) v = FindWindowEx(d, IntPtr.Zero, "SysListView32", null); return v == IntPtr.Zero; }, IntPtr.Zero); return v; }
+  public static IntPtr Explorador() { return FindWindowEx(IntPtr.Zero, IntPtr.Zero, "CabinetWClass", null); }
   // Menús abiertos, del primero al último (los nuevos salen encima).
   public static List<R> Menus() { var v = new List<R>(); EnumWindows((h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100);
       if (s.ToString() == "LiquidShellCascada" && IsWindowVisible(h)) { R r; GetWindowRect(h, out r); v.Insert(0, r); } return true; }, IntPtr.Zero); return v; }
@@ -44,17 +51,22 @@ function Ir($x, $y) {
     $script:x = $x; $script:y = $y
 }
 $UIA = [System.Windows.Automation.AutomationElement]
-function Elemento($nombre) {
-    $c = New-Object System.Windows.Automation.AndCondition @(
-        (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, $nombre),
-        (New-Object System.Windows.Automation.PropertyCondition $UIA::ControlTypeProperty, ([System.Windows.Automation.ControlType]::ListItem)))
+# Caja de un elemento de la lista `$donde` (el escritorio o una ventana), con o sin su extensión.
+function Elemento($donde, $nombre) {
+    $c = New-Object System.Windows.Automation.PropertyCondition $UIA::ControlTypeProperty, ([System.Windows.Automation.ControlType]::ListItem)
     foreach ($i in 1..20) {
-        $e = $UIA::RootElement.FindFirst('Descendants', $c)
-        if ($e) { return $e.Current.BoundingRectangle }
+        $h = & $donde
+        if ($h -ne [IntPtr]::Zero) {
+            $todos = @($UIA::FromHandle($h).FindAll('Descendants', $c))
+            $e = $todos | Where-Object { $_.Current.Name -in $nombre, "$nombre.txt" } | Select-Object -First 1
+            if ($e) { return $e.Current.BoundingRectangle }
+        }
         Start-Sleep -Milliseconds 500
     }
-    Captura "fallo-$nombre"; throw "no se ve '$nombre' en pantalla"
+    Captura "fallo-$nombre"
+    throw "no se ve '$nombre'; hay: $(($todos | ForEach-Object { $_.Current.Name }) -join ', ')"
 }
+$escritorio = { [C]::Iconos() }; $explorador = { [C]::Explorador() }
 function Menus($cuantos, $paso) {
     foreach ($i in 1..30) { $m = [C]::Menus(); if ($m.Count -eq $cuantos) { Start-Sleep -Milliseconds 400; return $m }; Start-Sleep -Milliseconds 100 }
     Captura "fallo-$paso"; Get-Process liquid-shell -ErrorAction SilentlyContinue | Format-Table Id, StartTime | Out-String | Write-Host
@@ -76,12 +88,18 @@ Set-Content "$mesa\Factura.txt" 'prueba'; Set-Content "$casa\nota.txt" 'prueba'
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
 try {
     Start-Sleep 5
+    # En GitHub quedan ventanas de la prueba anterior encima del escritorio: fuera.
+    if ($env:GITHUB_ACTIONS) {
+        (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
+        Get-Process msedge, charmap -ErrorAction SilentlyContinue | Stop-Process -Force
+    }
+    foreach ($v in Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Name -notin 'explorer', 'liquid-shell' }) { [C]::ShowWindow($v.MainWindowHandle, 6) | Out-Null }
     (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+    Captura '7-escritorio'
 
     # Escritorio: Factura.txt > Clientes > 2026 > Facturas
-    $destino = Elemento 'Clientes'
-    $archivo = $UIA::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, 'Factura.txt'))
-    $archivo = if ($archivo) { $archivo.Current.BoundingRectangle } else { Elemento 'Factura' }
+    $destino = Elemento $escritorio 'Clientes'
+    $archivo = Elemento $escritorio 'Factura'
     Coger $archivo
     Ir ($destino.X + $destino.Width / 2) ($destino.Y + 20)
     $m = Menus 1 'escritorio-1'; Captura '7-cascada-escritorio'
@@ -94,9 +112,8 @@ try {
 
     # Ventana del Explorador: nota.txt > Destino > Dentro
     Start-Process explorer.exe $casa; Start-Sleep 4
-    $destino = Elemento 'Destino'
-    $archivo = $UIA::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, 'nota.txt'))
-    $archivo = if ($archivo) { $archivo.Current.BoundingRectangle } else { Elemento 'nota' }
+    $destino = Elemento $explorador 'Destino'
+    $archivo = Elemento $explorador 'nota'
     Ir ($archivo.X + 40) ($archivo.Y + $archivo.Height / 2); Start-Sleep -Milliseconds 300; Raton 2
     Ir ($script:x + 12) $script:y
     Ir ($destino.X + 60) ($destino.Y + $destino.Height / 2)
