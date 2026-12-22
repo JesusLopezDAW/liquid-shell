@@ -50,8 +50,8 @@ pub fn ram() -> Ram {
     Ram { pct: if total > 0.0 { used / total * 100.0 } else { 0.0 }, used_gb: used, total_gb: total }
 }
 
-const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
-const MESES: [&str; 12] = [
+pub const DIAS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+pub const MESES: [&str; 12] = [
     "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
     "noviembre", "diciembre",
 ];

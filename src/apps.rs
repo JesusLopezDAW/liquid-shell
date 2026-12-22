@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, SendInput,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY,
 };
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription};
@@ -452,9 +452,12 @@ pub fn is_capture_tool(hwnd: HWND) -> bool {
 
 /// Pulsa una combinación de teclas (p. ej. Win+A): baja todas y las suelta en orden inverso.
 pub fn hotkey(keys: &[VIRTUAL_KEY]) {
-    let mk = |vk: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    // Las flechas y la tecla Windows son «extendidas»: sin decirlo, Windows toma las flechas por las
+    // del teclado numérico, no reconoce la combinación y abre su menú Inicio.
+    let mk = |vk: VIRTUAL_KEY, up: bool| {
+        let ext = if (0x21..=0x28).contains(&vk.0) || vk.0 == 0x5B { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+        let flags = if up { ext | KEYEVENTF_KEYUP } else { ext };
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } }
     };
     let mut inputs: Vec<INPUT> = keys.iter().map(|&k| mk(k, false)).collect();
     inputs.extend(keys.iter().rev().map(|&k| mk(k, true)));

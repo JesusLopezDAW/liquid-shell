@@ -16,6 +16,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
+  static uint Ext(byte k) { return k >= 0x21 && k <= 0x28 ? 1u : 0u; } // las flechas son teclas extendidas
+  public static void Teclas(params byte[] v) { foreach (var k in v) keybd_event(k, 0, Ext(k), IntPtr.Zero); Array.Reverse(v); foreach (var k in v) keybd_event(k, 0, Ext(k) | 2, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -57,6 +60,9 @@ function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $pa
 $pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $cx = $pant.Width / 2
 Captura '0-antes'
+# El atajo Alt+Espacio viene apagado: en GitHub se enciende para probarlo.
+$ajustes = Join-Path $env:APPDATA 'liquid-shell\ajustes.txt'
+if ($env:GITHUB_ACTIONS) { New-Item -ItemType Directory -Force (Split-Path $ajustes) | Out-Null; Set-Content $ajustes 'atajo_inicio=si' }
 $bloc = Start-Process charmap.exe -PassThru
 Start-Sleep 3
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
@@ -111,6 +117,12 @@ if ($dock) {
     if (-not (Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape cerró el menú con texto escrito' }
     Teclas '{ESC}'; Start-Sleep 1
     if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape no cerró el menú de inicio' }
+    if ($env:GITHUB_ACTIONS) {
+        foreach ($abierto in $true, $false) {
+            Teclas '% '; Start-Sleep 1
+            if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-atajo'; throw "Alt+Espacio: el menú tenía que quedar abierto = $abierto" }
+        }
+    }
     Vivo 'menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
     # Las apps empiezan después del botón de inicio y su línea.
@@ -127,12 +139,46 @@ if ($dock) {
         }
     }
 }
+# Calendario del reloj, el último del dock: se abre, la rueda pasa de mes y Escape lo cierra.
+if ($dock) {
+    $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+    Mover ($dock.R - 66) ($dock.B - 28); Start-Sleep -Milliseconds 700; Clic 2 4; Start-Sleep -Milliseconds 1200; Captura '5a-calendario'
+    $cal = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }
+    if (-not $cal.Vis) { throw 'el reloj no abrió el calendario' }
+    Mover (($cal.L + $cal.R) / 2) (($cal.T + $cal.B) / 2); [W]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 700; Captura '5a-calendario-mes'
+    Teclas '{ESC}'; Vivo 'calendario'
+}
+# Escritorios virtuales: con dos sale su botón, y pulsarlo pasa del segundo al primero.
+if ($env:GITHUB_ACTIONS) {
+    $clave = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops'
+    function Escritorio { $v = Get-ItemProperty $clave; ,@(($v.VirtualDesktopIDs.Length / 16), [Convert]::ToHexString($v.CurrentVirtualDesktop)) }
+    [W]::Teclas(0x5B, 0x11, 0x44); Start-Sleep 3
+    $antes = Escritorio
+    # Contando desde la derecha: reloj, bandeja, CPU y RAM, escritorios.
+    $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+    Mover ($dock.R - 66 - 44 * 3) ($dock.B - 28); Start-Sleep 1; Captura '5b-escritorios'
+    Clic 2 4; Start-Sleep 2
+    $luego = Escritorio
+    "Escritorios: $($antes[0]); en uso $($antes[1]) y, tras pulsar, $($luego[1])"
+    if ($antes[0] -ne 2 -or $antes[1] -eq $luego[1]) { Captura 'fallo-escritorios'; throw 'el botón de escritorios no cambió de escritorio' }
+    # El menú, después del clic: al cerrarlo, la barra de Windows (aquí a la vista) queda sobre el dock.
+    Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5c-escritorios-menu'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
+    [W]::Teclas(0x5B, 0x11, 0x27); Start-Sleep 1; [W]::Teclas(0x5B, 0x11, 0x73); Start-Sleep 2
+    Vivo 'escritorios'
+}
 "Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
 Vivo 'dock'
 
 # Configuración
 Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'
 Vivo 'configuración'
+# Con el panel cerrado, la memoria de su dibujo se suelta en la siguiente vuelta del reloj.
+$p.Refresh(); $abierto = $p.PrivateMemorySize64 / 1MB
+Teclas '{ESC}'; Start-Sleep 6; $p.Refresh()
+"RAM privada con Configuración abierta {0:N1} MB | cerrada {1:N1} MB" -f $abierto, ($p.PrivateMemorySize64 / 1MB) | Tee-Object (Join-Path $Salida 'consumo.txt') -Append
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6b-configuracion-otra-vez'
+Vivo 'configuración otra vez'
 
 # Cierre limpio
 Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue

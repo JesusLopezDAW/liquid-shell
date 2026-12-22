@@ -1,6 +1,6 @@
 [package]
 name = "liquid-shell"
-version = "0.2.11"
+version = "0.2.12"
 edition = "2024"
 description = "Shell ligero y nativo para Windows 11: dock flotante de cristal"
 license = "MIT"
@@ -64,6 +64,7 @@ features = [
   "Win32_System_Registry",
   "Win32_System_Shutdown",
   "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_Time",
   "Win32_System_Variant",

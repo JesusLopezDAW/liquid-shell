@@ -35,8 +35,14 @@ jobs:
           .\tools\empaquetar.ps1
           if (-not (Test-Path dist\liquid-shell-setup.exe)) { exit 1 }
       - name: Abrir liquid-shell y hacer capturas
+        id: arranque
         shell: pwsh
         run: .\tools\probar-arranque.ps1 -Salida capturas
+      # También si falla la anterior: son pruebas independientes y así se ven las dos a la vez.
+      - name: Arrastrar archivos a carpetas en cascada
+        if: success() || steps.arranque.outcome == 'failure'
+        shell: pwsh
+        run: .\tools\probar-cascada.ps1 -Salida capturas
       - uses: actions/upload-artifact@v4
         if: always()
         with:

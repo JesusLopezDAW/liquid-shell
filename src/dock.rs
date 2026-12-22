@@ -9,6 +9,7 @@
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
 
 mod ajustes;
+mod calendario;
 mod inicio;
 mod island;
 
@@ -60,6 +61,9 @@ pub const TIMER_MEDIA: usize = 5;
 pub const TIMER_PANEL_ANIM: usize = 10;
 /// Comprobación agrupada de ventanas encima (ráfagas de eventos de juegos, parpadeos).
 pub const TIMER_OVERLAP: usize = 12;
+pub const TIMER_CASCADA: usize = 14;
+/// Atajo de teclado del menú de inicio (`WM_HOTKEY`).
+const ATAJO_INICIO: i32 = 1;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
@@ -95,6 +99,8 @@ pub enum Kind {
     Actualizar,
     Media,
     Tray,
+    /// Escritorios virtuales, si hay más de uno: pulsar pasa al siguiente.
+    Escritorios,
 }
 
 /// Qué muestra el panel emergente.
@@ -106,6 +112,7 @@ enum PanelKind {
     Tray,
     Settings,
     Inicio,
+    Calendario,
 }
 
 /// Zonas pulsables dentro del panel.
@@ -150,6 +157,8 @@ enum Hit {
     Actualizar,
     /// Algo del menú de inicio.
     Ini(inicio::Zona),
+    /// Algo del calendario.
+    Cal(calendario::Zona),
 }
 
 /// Icono que se está arrastrando para reordenar.
@@ -310,6 +319,10 @@ pub struct Dock {
     /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
     /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
     modo_juego: bool,
+    /// App sobre la que está parado un archivo arrastrado, desde cuándo y si ya se ha sacado.
+    arrastre_app: Option<(String, Instant, bool)>,
+    /// Alt+Espacio está pedido, pero ya lo tiene otro programa.
+    atajo_ocupado: bool,
     /// Volver a mirar el aviso de versión nueva al salir de un juego.
     repetir_aviso: bool,
     pub own_pid: u32,
@@ -409,6 +422,9 @@ pub struct Dock {
     ini: inicio::Inicio,
     /// Actualizaciones: estado que comparte el hilo de GitHub, copia local y última versión avisada.
     pub act_shared: crate::actualizar::Shared,
+    pub esc_shared: crate::escritorios::Shared,
+    escritorios: crate::escritorios::Escritorios,
+    cal: calendario::Calendario,
     act: crate::actualizar::Estado,
     act_avisada: String,
     /// Bandeja: iconos que se están yendo (dueño, uid, avance) y la lista que queda al acabar.
@@ -471,6 +487,8 @@ impl Dock {
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
             overlap_pendiente: false,
             modo_juego: false,
+            atajo_ocupado: false,
+            arrastre_app: None,
             repetir_aviso: false,
             own_pid,
             pinned: crate::config::load_pins(),
@@ -553,6 +571,9 @@ impl Dock {
             menu_app: String::new(),
             menu_x: 0,
             act_shared: Default::default(),
+            esc_shared: Default::default(),
+            escritorios: Default::default(),
+            cal: Default::default(),
             act: Default::default(),
             act_avisada: String::new(),
             tray_saliendo: Vec::new(),
@@ -680,6 +701,16 @@ impl Dock {
         self.en_otras(|d| d.island_data_changed());
     }
 
+    /// Cambió el escritorio virtual, o hay uno más o uno menos.
+    pub fn escritorios_cambiaron(&mut self) {
+        let antes = self.escritorios.nombres.len();
+        self.escritorios = self.esc_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        if (antes > 1) != (self.escritorios.nombres.len() > 1) {
+            self.rebuild_items();
+        }
+        self.invalidate_todas();
+    }
+
     pub fn media_updated_todas(&mut self) {
         self.usar_panel();
         self.media_updated();
@@ -729,6 +760,53 @@ impl Dock {
         self.en_todas(|d| d.island_clipboard(&t));
     }
 
+    pub fn en_juego(&self) -> bool {
+        self.modo_juego
+    }
+
+    /// Mientras se arrastra un archivo: parado un momento sobre una app abierta, sale su ventana para
+    /// soltarlo en ella, como en la barra de Windows. En el dock no se puede soltar: no recibe
+    /// arrastres de programas con menos permisos, así que solo se mira dónde está el ratón.
+    pub fn arrastre_encima(&mut self, sigue: bool) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let mut sobre = None;
+        if sigue {
+            self.en_todas(|d| {
+                let mut r = RECT::default();
+                let dentro = d.con_dock
+                    && !d.hidden
+                    && unsafe { GetWindowRect(d.hwnd, &mut r) }.is_ok()
+                    && p.x >= r.left && p.x < r.right
+                    && p.y >= r.top + (HEAD * d.scale_dpi) as i32 && p.y < r.bottom;
+                if dentro && sobre.is_none() {
+                    sobre = d.hit_test(p.x - r.left).filter(|&i| !d.items[i].windows.is_empty()).map(|i| item_key(&d.items[i]));
+                }
+            });
+        }
+        let Some(clave) = sobre else {
+            self.arrastre_app = None;
+            return;
+        };
+        match &mut self.arrastre_app {
+            Some((k, desde, hecho)) if *k == clave => {
+                if !*hecho && desde.elapsed() >= std::time::Duration::from_millis(500) {
+                    *hecho = true;
+                    let v = self.items.iter().find(|it| item_key(it) == clave).map(|it| it.windows.clone()).unwrap_or_default();
+                    if let Some(h) = apps::mas_reciente(&v) {
+                        apps::focus(h);
+                    }
+                }
+            }
+            _ => self.arrastre_app = Some((clave, Instant::now(), false)),
+        }
+    }
+
+    /// Carpetas en cascada al arrastrar: si están activadas y no hay un juego delante.
+    pub fn cascada_activa(&self) -> bool {
+        self.cfg.cascada && !self.modo_juego
+    }
+
     /// ¿Se conectó, quitó o movió alguna pantalla, o cambió su tamaño, desde la última vez?
     pub fn pantallas_cambiaron(&mut self) -> bool {
         let mons = monitores();
@@ -738,6 +816,35 @@ impl Dock {
             iguales &= mons.contains(&d.mon) && d.dpi() == escala;
         });
         !iguales
+    }
+
+    /// Pide a Windows el atajo Alt+Espacio (o lo suelta: apagado, o para un juego que lo use).
+    pub fn registrar_atajo(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE};
+        let h = Some(self.main_hwnd);
+        unsafe {
+            let _ = UnregisterHotKey(h, ATAJO_INICIO);
+            let quiere = self.cfg.atajo && self.cfg.inicio_propio && !self.modo_juego;
+            self.atajo_ocupado = quiere && RegisterHotKey(h, ATAJO_INICIO, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err();
+        }
+    }
+
+    /// Alt+Espacio: menú de inicio en la pantalla donde está el ratón (si tiene dock).
+    pub fn atajo_inicio(&mut self) {
+        if !self.panel.visible() {
+            let mut p = POINT::default();
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+            self.usar(0);
+            for j in 1..self.pantallas.len() {
+                if self.pantallas[j].as_ref().is_some_and(|q| q.con_dock && p.x >= q.mon.left && p.x < q.mon.right && p.y >= q.mon.top && p.y < q.mon.bottom) {
+                    self.usar(j);
+                    break;
+                }
+            }
+        } else {
+            self.usar_panel();
+        }
+        self.abrir_inicio();
     }
 
     /// Crea o quita pantallas según las conectadas y la Configuración, y las recoloca.
@@ -903,6 +1010,10 @@ impl Dock {
         self.ram = ram;
         self.clock = clock;
         self.recuperar_gpu();
+        // Un panel cerrado no guarda su dibujo (varios MB): al abrirlo se pinta de nuevo entero.
+        if !self.panel.visible() && self.panel.glass.soltar() {
+            self.comp.soltar_memoria();
+        }
         // Por si se perdió el aviso de cierre de alguna ventana: que no quede un icono fantasma.
         let antes = self.windows.len();
         self.windows.retain(|w| unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(w.hwnd)).as_bool() });
@@ -1118,6 +1229,9 @@ impl Dock {
             prod_start = prod_start.map(|s| s + 1);
         }
         self.prod = prod_start.map(|s| (s, items.len()));
+        if self.cfg.escritorios && self.escritorios.nombres.len() > 1 {
+            items.push(Item::widget(Kind::Escritorios));
+        }
         if self.cfg.sistema {
             items.push(Item::widget(Kind::System));
         }
@@ -1574,6 +1688,10 @@ impl Dock {
                 }
                 None => String::new(),
             },
+            Kind::Escritorios => {
+                let e = &self.escritorios;
+                format!("{} · {} de {}\nPulsa para ir a {}", e.nombre(e.actual), e.actual + 1, e.nombres.len(), e.nombre(e.siguiente()))
+            }
             Kind::Tray => {
                 let n = self.tray.len();
                 format!("Centro de control · {n} {} en segundo plano", if n == 1 { "app" } else { "apps" })
@@ -1693,6 +1811,8 @@ impl Dock {
             // La tecla Windows abre y cierra el menú Inicio.
             Kind::Inicio => return apps::hotkey(&[VK_LWIN]),
             Kind::System => return apps::launch("taskmgr.exe"),
+            Kind::Escritorios => return crate::escritorios::ir(self.escritorios.actual, self.escritorios.siguiente()),
+            Kind::Clock if self.cfg.calendario => return self.abrir_calendario(i),
             // Win+N abre y cierra el calendario y las notificaciones: pulsar otra vez el reloj lo cierra.
             Kind::Clock => return apps::hotkey(&[VK_LWIN, VK_N]),
             Kind::Actualizar => return self.settings_action(Hit::Actualizar),
@@ -1870,6 +1990,7 @@ impl Dock {
         let juego = fullscreen || self.juego_abierto();
         if juego != self.modo_juego {
             self.modo_juego = juego;
+            self.registrar_atajo();
             crate::linea::mostrar(!juego);
             if !juego {
                 // Al salir del juego: el aviso de versión nueva que se guardó.
@@ -2202,6 +2323,7 @@ impl Dock {
                     }
                     Kind::Inicio => self.draw_inicio(&rt, &brush, rect, k),
                     Kind::System => self.draw_system(&rt, &brush, rect, k),
+                    Kind::Escritorios => self.draw_escritorios(&rt, &brush, rect, k),
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
                     Kind::Actualizar => self.draw_actualizar(&rt, &brush, rect, k),
                     Kind::Media => self.draw_media_tile(&dc, &brush, rect, k),
@@ -2329,6 +2451,31 @@ impl Dock {
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, inner, w, self.ram.pct, track, fill(self.ram.pct));
     }
 
+    /// Escritorios virtuales: el número del que está en uso y, debajo, un punto por cada uno.
+    fn draw_escritorios(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let s = self.scale_dpi * k;
+        let (n, actual) = (self.escritorios.nombres.len(), self.escritorios.actual);
+        unsafe {
+            brush.SetColor(&ink(0.12));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
+        }
+        // Con más de cinco no caben los puntos: solo el número, centrado.
+        let puntos = n <= 5;
+        let tr = D2D_RECT_F { bottom: r.bottom - if puntos { 9.0 * s } else { 0.0 }, ..r };
+        self.label(rt, brush, &(actual + 1).to_string(), tr, 15.0 * k, 700, DWRITE_TEXT_ALIGNMENT_CENTER, ink(1.0));
+        if puntos {
+            let paso = 6.0 * s;
+            let x0 = (r.left + r.right) / 2.0 - paso * (n as f32 - 1.0) / 2.0;
+            for i in 0..n {
+                let p = Vector2 { X: x0 + i as f32 * paso, Y: r.bottom - 7.0 * s };
+                unsafe {
+                    brush.SetColor(&ink(if i == actual { 1.0 } else { 0.35 }));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 1.75 * s, radiusY: 1.75 * s }, brush);
+                }
+            }
+        }
+    }
+
     /// Botón de actualizar: una losa de cristal como la de la bandeja, con la flecha de descarga
     /// en azul y un punto que avisa de "nuevo" (rojo con un aviso si falló, tenue mientras descarga).
     fn draw_actualizar(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
@@ -2436,6 +2583,7 @@ impl Dock {
             PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len(), self.lineas_novedades())),
             PanelKind::Tray => (TRAY_W, self.control_height()),
             PanelKind::Inicio => self.inicio_tam(),
+            PanelKind::Calendario => (calendario::CAL_W, calendario::CAL_H),
         }
     }
 
@@ -2579,6 +2727,7 @@ impl Dock {
             Some(PanelKind::Tray) => self.draw_tray_panel(),
             Some(PanelKind::Settings) => self.draw_settings_panel(),
             Some(PanelKind::Inicio) => self.draw_inicio_panel(),
+            Some(PanelKind::Calendario) => self.draw_calendario(),
             None => {}
         }
     }
@@ -3541,6 +3690,7 @@ impl Dock {
             }
             Hit::VolBar | Hit::BrightBar => {}
             Hit::Ini(z) => self.inicio_pulsar(z),
+            Hit::Cal(z) => self.calendario_pulsar(z),
             Hit::Wifi | Hit::Bluetooth => {
                 let wifi = h == Hit::Wifi;
                 let cur = if wifi { self.control.wifi } else { self.control.bluetooth };
@@ -3810,6 +3960,7 @@ const CMD_CLAUDE_PANEL: usize = 50;
 const CMD_CLAUDE_WEB: usize = 51;
 const CMD_TASKMGR: usize = 52;
 const CMD_CALENDAR: usize = 53;
+const CMD_CAL_PROPIO: usize = 55;
 const CMD_SETTINGS_SOUND: usize = 54;
 const CMD_MEDIA_PLAY: usize = 60;
 const CMD_MEDIA_NEXT: usize = 61;
@@ -3818,6 +3969,10 @@ const CMD_MEDIA_OPEN: usize = 63;
 const CMD_TRAY_PANEL: usize = 64;
 const CMD_QUICK: usize = 65;
 const CMD_SETTINGS: usize = 66;
+const CMD_ESC_NUEVO: usize = 67;
+const CMD_ESC_CERRAR: usize = 68;
+const CMD_ESC_TODOS: usize = 69;
+const CMD_ESC: usize = 70; // + índice de escritorio (hasta 20)
 const CMD_JUMP: usize = 200; // + índice en la lista de accesos (hasta 40)
 pub const CMD_QUIT: usize = 99;
 
@@ -3847,6 +4002,9 @@ impl Dock {
                 CMD_MEDIA_PREV => '\u{E892}',
                 CMD_MEDIA_OPEN => '\u{E8A7}',
                 CMD_TRAY_PANEL => '\u{E71D}',
+                CMD_ESC_NUEVO => '\u{E710}',
+                CMD_ESC_CERRAR => '\u{E711}',
+                CMD_ESC_TODOS => '\u{E7C4}',
                 CMD_QUIT => '\u{E7E8}',
                 _ => '\u{E713}',
             };
@@ -3933,6 +4091,16 @@ impl Dock {
                     e.push(item(CMD_MEDIA_OPEN, &format!("Abrir {app}")));
                 }
             }
+            Kind::Escritorios => {
+                e.push(Entry::Header("Escritorios".into()));
+                for k in 0..self.escritorios.nombres.len().min(20) {
+                    e.push(Entry::Item { id: CMD_ESC + k, label: self.escritorios.nombre(k), check: k == self.escritorios.actual, danger: false, glyph: Some('\u{E7F4}') });
+                }
+                e.push(Entry::Separator);
+                e.push(item(CMD_ESC_TODOS, "Ver todos"));
+                e.push(item(CMD_ESC_NUEVO, "Escritorio nuevo"));
+                e.push(item(CMD_ESC_CERRAR, "Cerrar este escritorio"));
+            }
             Kind::Tray => {
                 e.push(Entry::Header("Bandeja del sistema".into()));
                 e.push(item(CMD_TRAY_PANEL, "Ver iconos"));
@@ -3940,7 +4108,8 @@ impl Dock {
             }
             Kind::Clock => {
                 e.push(Entry::Header(self.clock.long_date.clone()));
-                e.push(item(CMD_CALENDAR, "Calendario y notificaciones"));
+                e.push(item(CMD_CALENDAR, "Calendario y notificaciones de Windows"));
+                e.push(Entry::Item { id: CMD_CAL_PROPIO, label: "Al pulsar, el calendario de liquid-shell".into(), check: self.cfg.calendario, danger: false, glyph: Some('\u{E73E}') });
             }
             Kind::Actualizar => {
                 e.push(Entry::Header("Versión nueva de liquid-shell".into()));
@@ -3994,6 +4163,10 @@ impl Dock {
             }
             return false;
         }
+        if (CMD_ESC..CMD_ESC + 20).contains(&id) {
+            crate::escritorios::ir(self.escritorios.actual, id - CMD_ESC);
+            return false;
+        }
         let clave = self.menu_target.take();
         let Some(i) = clave.and_then(|k| self.items.iter().position(|it| item_key(it) == k)) else { return id == CMD_QUIT };
         match id {
@@ -4004,11 +4177,18 @@ impl Dock {
             CMD_MEDIA_PREV => media::command(media::Cmd::Prev),
             CMD_MEDIA_OPEN => self.open_media_app(),
             CMD_TRAY_PANEL => self.open_panel(PanelKind::Tray, i),
+            CMD_ESC_NUEVO => crate::escritorios::nuevo(),
+            CMD_ESC_CERRAR => crate::escritorios::cerrar(),
+            CMD_ESC_TODOS => crate::escritorios::ver_todos(),
             CMD_QUICK => apps::hotkey(&[VK_LWIN, VK_A]),
             CMD_SETTINGS => self.open_settings(i),
             CMD_CLAUDE_WEB => apps::launch(url_uso(self.items[i].acct.as_deref())),
             CMD_TASKMGR => apps::launch("taskmgr.exe"),
             CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
+            CMD_CAL_PROPIO => {
+                self.cfg.calendario = !self.cfg.calendario;
+                crate::config::save_ajustes(&self.cfg);
+            }
             CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
             CMD_NEW | CMD_NEW_APP => {
                 let it = &self.items[i];
