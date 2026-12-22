@@ -221,7 +221,7 @@ pub fn ring(
 // Liquid Glass
 // ---------------------------------------------------------------------------------------------
 
-fn linear(rt: &ID2D1RenderTarget, a: Vector2, b: Vector2, stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1LinearGradientBrush> {
+pub fn linear(rt: &ID2D1RenderTarget, a: Vector2, b: Vector2, stops: &[(f32, D2D1_COLOR_F)]) -> Option<ID2D1LinearGradientBrush> {
     let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
     unsafe {
         let coll = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;

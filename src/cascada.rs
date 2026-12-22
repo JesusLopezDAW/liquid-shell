@@ -25,19 +25,20 @@ use windows::UI::Color;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
-use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING;
+use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{
-    DROPEFFECT, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, RevokeDragDrop,
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows::Win32::UI::Shell::{BHID_SFUIObject, CLSID_DragDropHelper, IDropTargetHelper, IShellItem, SHCreateItemFromParsingName, SHCreateThreadRef, SHSetThreadRef};
+use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName, SHCreateThreadRef, SHSetThreadRef};
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::Vector2;
 use windows::core::{HSTRING, IUnknown, Interface, PCWSTR, Ref, implement, w};
 
 use crate::gfx::{self, Text, color, ink};
@@ -397,13 +398,17 @@ fn subcarpetas(base: &Path) -> Vec<Fila> {
 // ---------------------------------------------------------------------------------------------
 
 const CLASE: PCWSTR = w!("LiquidShellCascada");
-const PAD: f32 = 6.0;
-const FILA: f32 = 32.0;
-const RADIO: f32 = 16.0;
+const PAD: f32 = 8.0;
+const FILA: f32 = 36.0;
+const RADIO: f32 = 18.0;
+/// Aire entre un menú y el siguiente.
+const HUECO: f32 = 4.0;
+/// Sitio para «Mover» o «Copiar» a la derecha de la fila donde caería el archivo.
+const ACCION: f32 = 44.0;
 /// Alto de las flechas de arriba y abajo cuando no caben todas las carpetas.
 const FLECHA: f32 = 20.0;
 const MAX_FILAS: usize = 12;
-const ANCHO: (f32, f32) = (160.0, 320.0);
+const ANCHO: (f32, f32) = (192.0, 360.0);
 
 const LATIDO: u32 = 30;
 /// Parado sobre una carpeta: lo que tarda en abrirse el primer menú y los siguientes.
@@ -467,9 +472,13 @@ struct Estado {
     /// Lista pedida: su número, dónde colgará el menú y de qué fila.
     pedida: Option<(u32, RECT, DeFila)>,
     vez: u32,
+    /// Lo que se haría al soltar, tal como está pintado.
+    accion: &'static str,
 }
 
 thread_local! {
+    /// Lo que dice la carpeta que haría al soltar en ella (vacío, si no lo admite).
+    static ACCION_AHORA: Cell<&'static str> = const { Cell::new("") };
     static ESTADO: RefCell<Option<Estado>> = const { RefCell::new(None) };
     static SUELTA: RefCell<Suelta> = RefCell::new(Suelta::default());
     static SOLTANDO: Cell<bool> = const { Cell::new(false) };
@@ -484,8 +493,8 @@ fn dentro(r: &RECT, p: POINT) -> bool {
 
 /// Sitio de un menú junto a `ancla`: a la derecha si cabe y, si no, a la izquierda. Una vez que la
 /// cascada va hacia un lado, sigue por él mientras quepa. Devuelve también hacia dónde va.
-fn situar(ancla: RECT, w: i32, h: i32, zona: RECT, a_la_izquierda: bool, margen: i32) -> (i32, i32, bool) {
-    let (der, izq) = (ancla.right, ancla.left - w);
+fn situar(ancla: RECT, w: i32, h: i32, zona: RECT, a_la_izquierda: bool, (hueco, margen): (i32, i32)) -> (i32, i32, bool) {
+    let (der, izq) = (ancla.right + hueco, ancla.left - w - hueco);
     let (cabe_der, cabe_izq) = (der + w <= zona.right, izq >= zona.left);
     let izquierda = if a_la_izquierda { cabe_izq || !cabe_der } else { !cabe_der && cabe_izq };
     let x = gfx::acotar(if izquierda { izq } else { der }, zona.left, zona.right - w);
@@ -500,6 +509,26 @@ fn junto_al_raton(caja: RECT, p: POINT, s: f32) -> RECT {
     }
     let hueco = (48.0 * s) as i32;
     RECT { left: caja.left.max(p.x - hueco), right: caja.right.min(p.x + hueco), ..caja }
+}
+
+/// Cristal de los menús: más ligero que el de los paneles, porque se ven varios seguidos y los
+/// bordes de luz, uno al lado de otro, pesaban demasiado.
+fn cristal(rt: &ID2D1RenderTarget, w: f32, h: f32, s: f32) {
+    let caja = |m: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: m, top: m, right: w - m, bottom: h - m },
+        radiusX: RADIO * s - m,
+        radiusY: RADIO * s - m,
+    };
+    let (arriba, abajo) = (Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: h });
+    let blanco = |a: f32| color(1.0, 1.0, 1.0, a);
+    unsafe {
+        if let Some(b) = gfx::linear(rt, arriba, abajo, &[(0.0, blanco(0.12)), (1.0, blanco(0.05))]) {
+            rt.FillRoundedRectangle(&caja(0.0), &b);
+        }
+        if let Some(b) = gfx::linear(rt, arriba, abajo, &[(0.0, blanco(0.38)), (0.4, blanco(0.16)), (1.0, blanco(0.12))]) {
+            rt.DrawRoundedRectangle(&caja(0.5 * s), &b, s, None);
+        }
+    }
 }
 
 fn zona_y_escala(p: POINT) -> (RECT, f32) {
@@ -569,7 +598,7 @@ impl Estado {
         let mut ancho = ANCHO.0;
         if let Some(f) = self.text.line(13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
             for x in &filas {
-                ancho = ancho.max(self.text.measure(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 36.0 + 28.0);
+                ancho = ancho.max(self.text.measure(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 40.0 + ACCION + 28.0);
             }
         }
         let w = (ancho.min(ANCHO.1) * s).round() as i32;
@@ -578,7 +607,7 @@ impl Estado {
         let extremos = if caben < filas.len() { FLECHA } else { PAD } * 2.0;
         let h = ((caben as f32 * FILA + extremos) * s).round() as i32;
         let hacia = self.niveles.last().is_some_and(|v| v.a_la_izquierda);
-        let (x, y, a_la_izquierda) = situar(ancla, w, h, zona, hacia, (PAD * s).round() as i32);
+        let (x, y, a_la_izquierda) = situar(ancla, w, h, zona, hacia, ((HUECO * s).round() as i32, (PAD * s).round() as i32));
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
@@ -594,7 +623,7 @@ impl Estado {
                 Some(GetModuleHandleW(None)?.into()),
                 None,
             )?;
-            let mut glass = GlassWindow::new(&self.comp, hwnd, Color { A: 195, R: 20, G: 20, B: 24 })?;
+            let mut glass = GlassWindow::new(&self.comp, hwnd, Color { A: 165, R: 24, G: 24, B: 30 })?;
             glass.resize(w, h, RADIO * s)?;
             RegisterDragDrop(hwnd, &self.destino)?;
             if let Some((n, i)) = de {
@@ -620,34 +649,53 @@ impl Estado {
         let (pw, ph) = (pw as f32, ph as f32);
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
-            gfx::liquid_glass(&rt, pw, ph, RADIO * s, s);
+            cristal(&rt, pw, ph, s);
             let Ok(brush) = rt.CreateSolidColorBrush(&ink(1.0), None) else { return };
             let icono = self.icono.as_ref().and_then(|i| rt.CreateBitmapFromWicBitmap(i, None).ok());
             let texto = self.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let fuerte = self.text.line(13.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let pequeno = self.text.line(11.0 * s, 600, DWRITE_TEXT_ALIGNMENT_TRAILING);
             let simbolo = self.text.icons(10.0 * s);
+            let azul = gfx::hex(if gfx::is_light() { 0x0066D6 } else { 0x7CC4FF }, 1.0);
             let arriba = if v.desborda() { FLECHA } else { PAD } * s;
             for (k, f) in v.filas.iter().enumerate().skip(v.primera).take(v.caben) {
                 let y = arriba + (k - v.primera) as f32 * FILA * s;
                 let r = D2D_RECT_F { left: PAD * s, top: y + s, right: pw - PAD * s, bottom: y + (FILA - 1.0) * s };
                 let destino = v.encima == Some(k);
-                if destino || v.abierta == Some(k) {
-                    // Azul, donde caería el archivo; gris, el camino hasta el menú abierto.
-                    brush.SetColor(&if destino { gfx::hex(0x0A84FF, 1.0) } else { ink(0.14) });
-                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: (RADIO - PAD) * s, radiusY: (RADIO - PAD) * s }, &brush);
+                let camino = v.abierta == Some(k);
+                // Donde caería el archivo, cristal azul con su borde; en gris, el camino recorrido.
+                let cae = destino && !self.accion.is_empty();
+                let radio = (RADIO - PAD) * s;
+                if destino || camino {
+                    brush.SetColor(&if cae { gfx::hex(0x0A84FF, 0.32) } else { ink(0.12) });
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radio, radiusY: radio }, &brush);
                 }
+                if cae {
+                    brush.SetColor(&gfx::hex(0x4DA8FF, 0.75));
+                    let m = 0.5 * s;
+                    let borde = D2D_RECT_F { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: borde, radiusX: radio - m, radiusY: radio - m }, &brush, s, None);
+                }
+                // Con un camino abierto, las demás carpetas se apagan un poco.
+                let fuerza = if destino || camino || v.abierta.is_none() { 1.0 } else { 0.62 };
                 if let Some(b) = &icono {
-                    let lado = (20.0 * s).round();
+                    let lado = (22.0 * s).round();
                     let (x, y) = ((r.left + 8.0 * s).round(), ((r.top + r.bottom - lado) / 2.0).round());
                     let sitio = D2D_RECT_F { left: x, top: y, right: x + lado, bottom: y + lado };
-                    dc.DrawBitmap(b, Some(&sitio), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    dc.DrawBitmap(b, Some(&sitio), fuerza, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                 }
-                let c = if destino { color(1.0, 1.0, 1.0, 1.0) } else { ink(1.0) };
-                brush.SetColor(&c);
-                if let Some(t) = &texto {
-                    self.text.draw(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 36.0 * s, right: r.right - 26.0 * s, ..r }, &brush);
+                brush.SetColor(&ink(fuerza));
+                if let Some(t) = if destino || camino { &fuerte } else { &texto } {
+                    let fin = 28.0 + if cae { ACCION } else { 0.0 };
+                    self.text.draw(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 40.0 * s, right: r.right - fin * s, ..r }, &brush);
+                }
+                if let (true, Some(t)) = (cae, &pequeno) {
+                    let fin = if f.hijos { 28.0 } else { 12.0 };
+                    brush.SetColor(&azul);
+                    self.text.draw(&rt, t, self.accion, D2D_RECT_F { left: r.right - (fin + ACCION) * s, right: r.right - fin * s, ..r }, &brush);
                 }
                 if let (true, Some(t)) = (f.hijos, &simbolo) {
-                    brush.SetColor(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { a: 0.6, ..c });
+                    brush.SetColor(&ink(if camino || destino { 0.9 } else { 0.4 }));
                     self.text.draw(&rt, t, "\u{E76C}", D2D_RECT_F { left: r.right - 26.0 * s, ..r }, &brush);
                 }
             }
@@ -712,6 +760,13 @@ impl Estado {
                 }
             }
         }
+        let accion = ACCION_AHORA.get();
+        if accion != self.accion {
+            self.accion = accion;
+            if let Sobre::Fila(n, _) = sobre {
+                self.pintar(n);
+            }
+        }
         match sobre {
             Sobre::Fila(n, i) if !self.hecho && self.desde.elapsed() >= ESPERA_FILA => {
                 self.hecho = true;
@@ -769,7 +824,6 @@ impl Estado {
 struct Suelta {
     datos: Option<IDataObject>,
     carpeta: Option<(PathBuf, IDropTarget)>,
-    ayuda: Option<IDropTargetHelper>,
 }
 
 #[implement(IDropTarget)]
@@ -782,9 +836,24 @@ fn receptor(ruta: &Path) -> windows::core::Result<IDropTarget> {
     }
 }
 
-/// Ofrece el archivo a la carpeta que haya bajo el ratón y deja en `efecto` lo que haría con él
-/// (copiar, mover…). Las llamadas a Windows van con todo suelto: pueden volver a entrar aquí.
+/// Ofrece el archivo a la carpeta que haya bajo el ratón y deja en `efecto` lo que haría con él.
+///
+/// Aquí no se pide la imagen del archivo que Windows lleva junto al puntero (`IDropTargetHelper`):
+/// tapaba el nombre de la carpeta de destino. Lo que se va a hacer lo dice la propia fila.
 fn ofrecer(teclas: MODIFIERKEYS_FLAGS, pt: POINT, efecto: *mut DROPEFFECT) {
+    preguntar_carpeta(teclas, pt, efecto);
+    // Windows da el puntero siempre; aun así, sin él no hay nada que decir.
+    let e = unsafe { efecto.as_ref() }.map_or(0, |e| e.0);
+    ACCION_AHORA.set(match e {
+        e if e & DROPEFFECT_MOVE.0 != 0 => "Mover",
+        e if e & DROPEFFECT_COPY.0 != 0 => "Copiar",
+        e if e & DROPEFFECT_LINK.0 != 0 => "Enlazar",
+        _ => "",
+    });
+}
+
+/// Las llamadas a Windows van con todo suelto: pueden volver a entrar aquí.
+fn preguntar_carpeta(teclas: MODIFIERKEYS_FLAGS, pt: POINT, efecto: *mut DROPEFFECT) {
     let ruta = ESTADO.with(|e| e.try_borrow().ok().and_then(|e| e.as_ref().and_then(|e| e.destino_en(pt)))).map(|d| d.1);
     let ptl = POINTL { x: pt.x, y: pt.y };
     let (datos, antes) = SUELTA.with_borrow(|s| (s.datos.clone(), s.carpeta.clone()));
@@ -817,41 +886,28 @@ impl IDropTarget_Impl for Destino_Impl {
         let p = POINT { x: pt.x, y: pt.y };
         SUELTA.with_borrow_mut(|s| s.datos = datos.cloned());
         ofrecer(teclas, p, efecto);
-        let ventana = ESTADO.with(|e| e.try_borrow().ok().and_then(|e| e.as_ref().and_then(|e| e.niveles.last().map(|v| v.hwnd)))).unwrap_or_default();
-        if let (Some(a), Some(d)) = (SUELTA.with_borrow(|s| s.ayuda.clone()), datos.as_ref()) {
-            let _ = unsafe { a.DragEnter(ventana, d, &p, *efecto) };
-        }
         Ok(())
     }
 
     fn DragOver(&self, teclas: MODIFIERKEYS_FLAGS, pt: &POINTL, efecto: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let p = POINT { x: pt.x, y: pt.y };
-        ofrecer(teclas, p, efecto);
-        if let Some(a) = SUELTA.with_borrow(|s| s.ayuda.clone()) {
-            let _ = unsafe { a.DragOver(&p, *efecto) };
-        }
+        ofrecer(teclas, POINT { x: pt.x, y: pt.y }, efecto);
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        let (carpeta, ayuda) = SUELTA.with_borrow_mut(|s| {
+        let carpeta = SUELTA.with_borrow_mut(|s| {
             s.datos = None;
-            (s.carpeta.take(), s.ayuda.clone())
+            s.carpeta.take()
         });
-        unsafe {
-            if let Some((_, d)) = carpeta {
-                let _ = d.DragLeave();
-            }
-            if let Some(a) = ayuda {
-                let _ = a.DragLeave();
-            }
+        ACCION_AHORA.set("");
+        if let Some((_, d)) = carpeta {
+            let _ = unsafe { d.DragLeave() };
         }
         Ok(())
     }
 
     fn Drop(&self, datos: Ref<IDataObject>, teclas: MODIFIERKEYS_FLAGS, pt: &POINTL, efecto: *mut DROPEFFECT) -> windows::core::Result<()> {
         SOLTANDO.set(true);
-        let p = POINT { x: pt.x, y: pt.y };
         // Al soltar puede salir una pregunta de Windows («ya existe»): los menús no la tapan.
         ESTADO.with(|e| {
             if let Ok(e) = e.try_borrow() {
@@ -860,14 +916,11 @@ impl IDropTarget_Impl for Destino_Impl {
                 }
             }
         });
-        let (carpeta, ayuda) = SUELTA.with_borrow_mut(|s| {
+        let carpeta = SUELTA.with_borrow_mut(|s| {
             s.datos = None;
-            (s.carpeta.take(), s.ayuda.clone())
+            s.carpeta.take()
         });
         let r = unsafe {
-            if let (Some(a), Some(d)) = (ayuda, datos.as_ref()) {
-                let _ = a.Drop(d, &p, *efecto);
-            }
             match carpeta {
                 Some((_, c)) => c.Drop(datos.as_ref(), teclas, *pt, efecto),
                 None => {
@@ -993,8 +1046,8 @@ pub fn ayudante(inicio: POINT) -> windows::core::Result<()> {
             parado: (cursor(), ahora, false),
             pedida: None,
             vez: 0,
+            accion: "",
         };
-        SUELTA.with_borrow_mut(|s| s.ayuda = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok());
         ESTADO.with(|e| *e.borrow_mut() = Some(estado));
         SetTimer(Some(reloj), 1, LATIDO, None);
         let mut msg = MSG::default();
@@ -1029,17 +1082,17 @@ mod tests {
         let zona = RECT { left: 0, top: 0, right: 1000, bottom: 700 };
         let caja = |left, top, right, bottom| RECT { left, top, right, bottom };
         // Cabe a la derecha; en el borde derecho, a la izquierda (como el escritorio de Mac).
-        assert_eq!(situar(caja(10, 50, 90, 130), 200, 150, zona, false, 6), (90, 44, false));
-        assert_eq!(situar(caja(900, 50, 980, 130), 200, 150, zona, false, 6), (700, 44, true));
+        assert_eq!(situar(caja(10, 50, 90, 130), 200, 150, zona, false, (0, 6)), (90, 44, false));
+        assert_eq!(situar(caja(900, 50, 980, 130), 200, 150, zona, false, (0, 6)), (700, 44, true));
         // Sigue hacia la izquierda mientras quepa y luego vuelve.
-        assert_eq!(situar(caja(700, 80, 900, 200), 200, 150, zona, true, 6), (500, 74, true));
-        assert_eq!(situar(caja(100, 80, 300, 200), 200, 150, zona, true, 6), (300, 74, false));
+        assert_eq!(situar(caja(700, 80, 900, 200), 200, 150, zona, true, (0, 6)), (500, 74, true));
+        assert_eq!(situar(caja(100, 80, 300, 200), 200, 150, zona, true, (0, 6)), (300, 74, false));
         // Una fila ancha se queda en un trozo alrededor del ratón; un icono, como está.
         let p = POINT { x: 300, y: 60 };
         assert_eq!(junto_al_raton(caja(100, 50, 900, 74), p, 1.0), caja(252, 50, 348, 74));
         assert_eq!(junto_al_raton(caja(280, 20, 360, 100), p, 1.0), caja(280, 20, 360, 100));
         // Abajo del todo sube lo justo.
-        assert_eq!(situar(caja(10, 650, 90, 700), 200, 150, zona, false, 6).1, 550);
+        assert_eq!(situar(caja(10, 650, 90, 700), 200, 150, zona, false, (0, 6)).1, 550);
     }
 
     #[test]

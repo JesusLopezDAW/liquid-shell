@@ -108,7 +108,7 @@ function Menus($cuantos, $paso) {
     throw "${paso}: hay $($m.Count) menús y tenía que haber $cuantos"
 }
 # Centro de la fila n (desde 0) de un menú, a escala 100 %.
-function Fila($m, $n) { Ir (($m.L + $m.Rr) / 2) ($m.T + 6 + 32 * ($n + 0.5)) }
+function Fila($m, $n) { Ir (($m.L + $m.Rr) / 2) ($m.T + 8 + 36 * ($n + 0.5)) }
 function Coger($r) { Ir ($r.X + $r.Width / 2) ($r.Y + 20); Start-Sleep -Milliseconds 300; Raton 2; Ir ($script:x + 12) ($script:y + 12) }
 function Llega($ruta, $origen) {
     foreach ($i in 1..30) { if ((Test-Path $ruta) -and -not (Test-Path $origen)) { return }; Start-Sleep -Milliseconds 200 }
