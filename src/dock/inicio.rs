@@ -28,6 +28,7 @@ use crate::apps::{self, Pinned};
 use crate::campo::Campo;
 use crate::gfx::{self, color, hex, ink};
 use crate::menu::{self, Entry};
+use super::buscador::{AJUSTES, convertir};
 
 /// Las apps y los recientes ya están leídos, o quedan iconos por cargar.
 pub const WM_INICIO: u32 = 0x8000 + 15;
@@ -201,6 +202,8 @@ enum Fila {
     App(usize),
     Doc(usize),
     Energia(Energia),
+    /// Página de la Configuración de Windows (posición en `AJUSTES`).
+    Ajuste(usize),
     Calculo(String),
     Archivos,
     Web,
@@ -351,13 +354,23 @@ fn mejores<'a>(q: &str, nombres: impl Iterator<Item = &'a str>, max: usize) -> V
 fn buscar(texto: &str, apps: &[App], docs: &[Doc]) -> Vec<Fila> {
     let q = normalizar(texto);
     let mut out = Vec::new();
-    if let Some(r) = calcular(texto) {
+    if let Some(r) = calcular(texto).or_else(|| convertir(&q)) {
         out.push(Fila::Calculo(r));
     }
     out.extend(mejores(&q, apps.iter().map(|a| a.busca.as_str()), 8).into_iter().map(Fila::App));
     if q.len() > 2 {
         // Detrás de las apps: que un Intro rápido no apague el PC.
-        out.extend(Energia::TODAS.into_iter().filter(|e| normalizar(e.nombre()).starts_with(&q)).map(Fila::Energia));
+        out.extend(Energia::TODAS.into_iter().filter(|e| normalizar(e.nombre()).starts_with(&q) || crate::idioma::ingles() && crate::idioma::traducir(e.nombre()).to_lowercase().starts_with(&q)).map(Fila::Energia));
+    }
+    if q.len() > 2 {
+        // Por el nombre, o porque alguna de sus palabras empieza así. Pocas: son una ayuda.
+        let encaja = |a: &(&str, &str, &str, char)| {
+            let nombre = normalizar(a.0);
+            puntuar(&q, &nombre).is_some_and(|p| p < 2)
+                || normalizar(a.1).split(' ').any(|p| p.starts_with(&q))
+                || crate::idioma::ingles() && puntuar(&q, &normalizar(&crate::idioma::traducir(a.0))).is_some_and(|p| p < 2)
+        };
+        out.extend(AJUSTES.iter().enumerate().filter(|(_, a)| encaja(a)).map(|(i, _)| Fila::Ajuste(i)).take(3));
     }
     out.extend(mejores(&q, docs.iter().map(|d| d.busca.as_str()), 5).into_iter().map(Fila::Doc));
     out.push(Fila::Archivos);
@@ -826,7 +839,7 @@ impl Dock {
     fn inicio_x(&mut self, n: usize) -> f32 {
         let t = self.ini.texto.hasta(n);
         match self.inicio_letra_campo() {
-            Some(f) if !t.is_empty() => self.text.measure(&f, &t, 100_000.0).0,
+            Some(f) if !t.is_empty() => self.text.measure_tal_cual(&f, &t, 100_000.0).0,
             _ => 0.0,
         }
     }
@@ -999,6 +1012,7 @@ impl Dock {
                 }
                 Some(Fila::Doc(d)) => self.inicio_pulsar(Zona::Doc(d)),
                 Some(Fila::Energia(e)) => self.inicio_pulsar(Zona::Energia(e)),
+                Some(Fila::Ajuste(i)) => self.inicio_abrir(AJUSTES[i].2),
                 Some(Fila::Calculo(r)) => {
                     super::island::write_clipboard(self.main_hwnd, &r);
                     self.panel.hide();
@@ -1225,16 +1239,16 @@ impl Dock {
                     self.text.draw(&rt, &f, "Busca apps y archivos, o escribe una cuenta", D2D_RECT_F { left: campo.left + 6.0 * s, ..campo }, &brush);
                 }
                 if !sel.is_empty() {
-                    brush.SetColor(&hex(0x0A84FF, 0.60));
+                    brush.SetColor(&gfx::acento(0.60));
                     let m = D2D_RECT_F { left: x0 + sel_a, top: caja.top + 9.0 * s, right: x0 + sel_b, bottom: caja.bottom - 9.0 * s };
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: m, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                 }
                 brush.SetColor(&fg);
-                self.text.draw(&rt, &f, &texto, D2D_RECT_F { left: x0, right: x0 + ancho + 8.0 * s, ..campo }, &brush);
+                self.text.draw_tal_cual(&rt, &f, &texto, D2D_RECT_F { left: x0, right: x0 + ancho + 8.0 * s, ..campo }, &brush);
                 // Con una casilla elegida o algo seleccionado, sin cursor (como en Windows).
                 if self.ini.parpadeo.is_multiple_of(2) && self.ini.foco.is_none() && sel.is_empty() {
                     let cx = x0 + cur;
-                    brush.SetColor(&hex(if gfx::is_light() { 0x0A84FF } else { 0x4FC3FF }, 1.0));
+                    brush.SetColor(&gfx::acento_fino(1.0));
                     rt.FillRectangle(&D2D_RECT_F { left: cx, top: caja.top + 11.0 * s, right: cx + 1.5 * s, bottom: caja.bottom - 11.0 * s }, &brush);
                 }
                 rt.PopAxisAlignedClip();
@@ -1428,6 +1442,7 @@ impl Dock {
                     let nota = if pide { "Intro otra vez para confirmar" } else { "Equipo" };
                     (e.nombre().to_string(), nota.to_string(), Some((e.simbolo(), 0xFF453A)))
                 }
+                Fila::Ajuste(i) => (AJUSTES[*i].0.to_string(), "Configuración".to_string(), Some((AJUSTES[*i].3, 0x6E6E78))),
                 Fila::Calculo(v) => (format!("= {v}"), "Intro para copiar".to_string(), Some(('\u{E8EF}', 0xFF9F0A))),
                 Fila::Archivos => (format!("Buscar «{q}» en tus archivos"), String::new(), Some(('\u{E8B7}', 0x0A84FF))),
                 Fila::Web => (format!("Buscar «{q}» en la web"), String::new(), Some(('\u{E774}', 0x30B0C7))),
@@ -1509,6 +1524,15 @@ mod tests {
         assert!(!buscar("ap", &[], &[]).iter().any(|f| matches!(f, Fila::Energia(_))));
         let f = buscar("apag", &apps(&["Apagado programado"]), &[]);
         assert_eq!(f[..2], [Fila::App(0), Fila::Energia(Energia::Apagar)]);
+    }
+
+    #[test]
+    fn paginas_de_configuracion() {
+        let f = |q: &str| buscar(q, &[], &[]).into_iter().filter_map(|f| if let Fila::Ajuste(i) = f { Some(AJUSTES[i].0) } else { None }).collect::<Vec<_>>();
+        assert_eq!(f("auriculares"), ["Bluetooth y dispositivos"]);
+        assert_eq!(f("camara"), ["Cámara"]);
+        assert_eq!(f("desinstalar"), ["Aplicaciones instaladas"]);
+        assert!(f("wi").is_empty() && f("a").len() <= 3);
     }
 
     #[test]

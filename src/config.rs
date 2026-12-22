@@ -21,6 +21,15 @@ fn dir() -> PathBuf {
     dir
 }
 
+/// Archivo suelto de la carpeta de configuración (vacío si no existe).
+pub fn leer_archivo(nombre: &str) -> String {
+    std::fs::read_to_string(dir().join(nombre)).unwrap_or_default()
+}
+
+pub fn escribir_archivo(nombre: &str, txt: &str) {
+    guardar_archivo(&dir().join(nombre), txt);
+}
+
 fn path() -> PathBuf {
     dir().join("fijadas.txt")
 }
@@ -140,6 +149,8 @@ pub struct Ajustes {
     pub inicio_propio: bool,
     /// Alt+Espacio abre el menú de inicio propio.
     pub atajo: bool,
+    /// La tecla Windows, pulsada sola, abre el menú de inicio propio.
+    pub tecla_win: bool,
     /// Al parar un archivo arrastrado sobre una carpeta, menú con sus subcarpetas.
     pub cascada: bool,
     /// Con dos o más escritorios virtuales, su botón en el dock.
@@ -155,6 +166,16 @@ pub struct Ajustes {
     /// Isla separada del borde de arriba (flotante) o pegada a él como un notch (integrada).
     pub isla_flotante: bool,
     pub tema: Tema,
+    /// Color de acento: posición en `gfx::ACENTOS`.
+    pub acento: usize,
+    /// Posición en `IDIOMAS`.
+    pub idioma: usize,
+    /// Widgets del escritorio (cuáles y dónde, en `widgets.txt`).
+    pub widgets: bool,
+    /// De qué están hechos: posición en `CRISTALES`.
+    pub cristal: usize,
+    /// La rueda del ratón sobre el dock o la isla cambia el volumen.
+    pub rueda: bool,
     pub animaciones: bool,
     pub lupa: bool,
     /// Cada cuántos segundos se leen CPU y RAM.
@@ -167,7 +188,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { inicio: true, inicio_propio: true, atajo: false, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, atajo: false, tecla_win: true, cascada: true, escritorios: true, calendario: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, acento: 0, idioma: 0, widgets: false, cristal: 0, rueda: true, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -196,6 +217,11 @@ pub fn load_ajustes() -> Ajustes {
     std::fs::read_to_string(ajustes_path()).map(|t| leer_ajustes(&t)).unwrap_or_default()
 }
 
+/// Cristal de los widgets: deja ver el fondo tal cual, lo desenfoca o es como el de los paneles.
+pub const CRISTALES: [&str; 3] = ["transparente", "esmerilado", "oscuro"];
+/// Idiomas: el de Windows, español o inglés (ver `idioma`).
+pub const IDIOMAS: [&str; 3] = ["auto", "es", "en"];
+
 fn leer_ajustes(text: &str) -> Ajustes {
     let mut a = Ajustes::default();
     for line in text.lines() {
@@ -206,6 +232,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
             "inicio" => a.inicio = on,
             "inicio_propio" => a.inicio_propio = on,
             "atajo_inicio" => a.atajo = on,
+            "tecla_windows" => a.tecla_win = on,
             "cascada" => a.cascada = on,
             "escritorios" => a.escritorios = on,
             "calendario_propio" => a.calendario = on,
@@ -213,6 +240,10 @@ fn leer_ajustes(text: &str) -> Ajustes {
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
             "productividad" => a.productividad = on,
+            "idioma" => a.idioma = IDIOMAS.iter().position(|i| *i == v).unwrap_or(0),
+            "rueda_volumen" => a.rueda = on,
+            "widgets" => a.widgets = on,
+            "widgets_cristal" => a.cristal = CRISTALES.iter().position(|c| *c == v).unwrap_or(0),
             "animaciones" => a.animaciones = on,
             "lupa" => a.lupa = on,
             "isla_forma" => a.isla_flotante = v == "flotante",
@@ -230,6 +261,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
                     _ => Tema::Oscuro,
                 }
             }
+            "acento" => a.acento = v.parse().ok().filter(|n| *n < crate::gfx::ACENTOS.len()).unwrap_or(0),
             "dock_pantallas" => a.dock_pantalla = pantalla(v),
             "isla_pantallas" => a.isla_pantalla = pantalla(v),
             "refresco" => a.refresco = v.parse().ok().filter(|n| [2, 5, 10].contains(n)).unwrap_or(2),
@@ -246,10 +278,11 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "inicio={}\ninicio_propio={}\natajo_inicio={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\ninicio_propio={}\natajo_inicio={}\ntecla_windows={}\ncascada={}\nescritorios={}\ncalendario_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nacento={}\nidioma={}\nwidgets={}\nwidgets_cristal={}\nrueda_volumen={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.inicio),
         b(a.inicio_propio),
         b(a.atajo),
+        b(a.tecla_win),
         b(a.cascada),
         b(a.escritorios),
         b(a.calendario),
@@ -268,6 +301,11 @@ fn ajustes_txt(a: &Ajustes) -> String {
             Tema::Claro => "claro",
             Tema::Auto => "auto",
         },
+        a.acento,
+        IDIOMAS[a.idioma],
+        b(a.widgets),
+        CRISTALES[a.cristal],
+        b(a.rueda),
         b(a.animaciones),
         b(a.lupa),
         a.refresco,
@@ -278,6 +316,16 @@ fn ajustes_txt(a: &Ajustes) -> String {
 
 /// ¿Windows está en modo claro para las apps?
 pub fn windows_light() -> bool {
+    personalizacion(windows::core::w!("AppsUseLightTheme")) == Some(1)
+}
+
+/// ¿Tiene encendidos los «Efectos de transparencia»? Sin ellos no hay desenfoque: lo de detrás sale
+/// de un color liso.
+pub fn transparencia() -> bool {
+    personalizacion(windows::core::w!("EnableTransparency")) != Some(0)
+}
+
+fn personalizacion(valor: windows::core::PCWSTR) -> Option<u32> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::core::w;
     let mut v = 0u32;
@@ -286,14 +334,14 @@ pub fn windows_light() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
+            valor,
             RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut u32 as _),
             Some(&mut n),
         )
     };
-    ok.is_ok() && v != 0
+    ok.is_ok().then_some(v)
 }
 
 #[cfg(test)]
@@ -302,16 +350,16 @@ mod tests {
 
     #[test]
     fn ajustes_ida_y_vuelta() {
-        let a = Ajustes { isla: false, isla_max: IslaMax::Rayita, isla_flotante: true, tema: Tema::Auto, refresco: 5, dock_pantalla: 1, isla_pantalla: 3, ..Default::default() };
+        let a = Ajustes { isla: false, isla_max: IslaMax::Rayita, isla_flotante: true, tema: Tema::Auto, refresco: 5, dock_pantalla: 1, isla_pantalla: 3, cristal: 2, ..Default::default() };
         let b = leer_ajustes(&ajustes_txt(&a));
         assert_eq!(ajustes_txt(&a), ajustes_txt(&b));
-        assert!(!b.isla && b.isla_flotante && b.refresco == 5 && b.isla_pantalla == 3);
+        assert!(!b.isla && b.isla_flotante && b.refresco == 5 && b.isla_pantalla == 3 && b.cristal == 2);
     }
 
     #[test]
     fn ajustes_raros_toman_el_valor_por_defecto() {
-        let a = leer_ajustes("refresco=0\ntema=morado\nsin igual\notra=cosa\n");
-        assert_eq!(a.refresco, 2);
+        let a = leer_ajustes("refresco=0\nacento=99\ntema=morado\nsin igual\notra=cosa\n");
+        assert_eq!((a.refresco, a.acento), (2, 0));
         assert!(a.tema == Tema::Oscuro && a.isla);
     }
 }

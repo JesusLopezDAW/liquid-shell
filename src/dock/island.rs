@@ -38,6 +38,8 @@ use crate::media;
 
 pub const WM_ISLAND: u32 = 0x8000 + 6; // ratón y portapapeles de la isla, reenviados al dock
 pub const TIMER_ISLAND_ANIM: usize = 6;
+/// Cada cuánto (ms) saltan de sitio los puntos que giran.
+const SALTO: u32 = 125;
 pub const TIMER_ISLAND_HOVER: usize = 7;
 pub const TIMER_ISLAND_TICK: usize = 8;
 pub const TIMER_ISLAND_ALERT: usize = 9;
@@ -106,6 +108,8 @@ enum AlertKind {
     ClaudeWaiting(String, String, &'static str),
     /// Micrófono o cámara empiezan a usarse: (app, es cámara).
     Privacy(String, bool),
+    /// Volumen cambiado con la rueda.
+    Volumen(u32),
     /// Hay una versión nueva de liquid-shell: (versión, primera novedad).
     Version(String, String),
 }
@@ -184,6 +188,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
                 forward(owner, msg, lp);
+                LRESULT(0)
+            }
+            // El dock no usa las coordenadas de la rueda: en su lugar va el giro.
+            WM_MOUSEWHEEL => {
+                forward(owner, msg, LPARAM(((wp.0 >> 16) & 0xFFFF) as i16 as isize));
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP | 0x02A3 /* WM_MOUSELEAVE */ | 0x031D /* WM_CLIPBOARDUPDATE */ => {
@@ -391,7 +400,7 @@ impl Dock {
             Mode::Mini => (self.compact_w(), 0.0),
             Mode::Compact => (self.compact_w(), 32.0),
             Mode::Alert => match &isl.alert {
-                Some(AlertKind::Copied(_)) => (300.0, 38.0),
+                Some(AlertKind::Copied(_) | AlertKind::Volumen(_)) => (300.0, 38.0),
                 Some(AlertKind::Privacy(..)) => (300.0, 38.0),
                 Some(AlertKind::Song) => (360.0, 64.0),
                 Some(AlertKind::Version(..)) => (400.0, 68.0),
@@ -488,7 +497,7 @@ impl Dock {
     /// Indicador giratorio (Claude trabajando).
     fn spinner(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, alpha: f32) {
         let s = self.scale_dpi;
-        let t = self.island.eq_phase * 5.0;
+        let t = (self.island.eq_phase * 1000.0 / SALTO as f32).floor() % 8.0 * std::f32::consts::TAU / 8.0;
         unsafe {
             for k in 0..8 {
                 let ang = t + k as f32 * std::f32::consts::TAU / 8.0;
@@ -585,6 +594,19 @@ impl Dock {
         self.island_set_mode(Mode::Alert);
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_ISLAND_ALERT, ms, None);
+        }
+    }
+
+    /// La enseña aunque la isla esté abierta (la rueda suele girarse encima); luego vuelve a abrirse.
+    pub(super) fn island_volumen(&mut self, v: u32) {
+        if !self.cfg.isla || !self.con_isla || self.island.mode == Mode::Hidden {
+            return;
+        }
+        self.island.alert = Some(AlertKind::Volumen(v));
+        self.island_set_mode(Mode::Alert);
+        self.island_start_anim();
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_ISLAND_ALERT, 1200, None);
         }
     }
 
@@ -701,6 +723,7 @@ impl Dock {
         let (x, y) = ((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32);
         let hit = self.island.hits.iter().rev().find(|(r, _)| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom).map(|(_, h)| *h);
         match msg {
+            WM_MOUSEWHEEL => self.rueda(lp.0 as i32),
             WM_MOUSEMOVE => {
                 if !self.island.hovering {
                     self.island.hovering = true;
@@ -845,7 +868,8 @@ impl Dock {
     /// Un paso de animación (muelle de tamaño y ecualizador).
     pub fn island_anim(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.island.last).as_secs_f32().min(0.05);
+        let pasado = (now - self.island.last).as_secs_f32();
+        let dt = pasado.min(0.05);
         self.island.last = now;
         self.island_sync_key();
         let mut trans_moving = false;
@@ -882,15 +906,16 @@ impl Dock {
         let reloj = a_la_vista && !self.cfg.animaciones && spinning && self.island.mode == Mode::Compact;
         let eq = eq && self.cfg.animaciones && a_la_vista;
         if eq {
-            self.island.eq_phase += dt;
+            self.island.eq_phase += pasado.min(0.25);
         }
         self.island_draw();
         unsafe {
             if moving {
                 SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 8, None);
             } else if eq {
-                // Ecualizador a ~15 fps: fluido y casi sin coste.
-                SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 66, None);
+                // Ecualizador a ~15 fps: fluido y casi sin coste. Los puntos de Claude, que pueden estar
+                // horas girando, saltan de uno en uno (como los de iOS): la mitad de dibujos.
+                SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, if playing { 66 } else { SALTO }, None);
             } else if reloj {
                 SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 1000, None);
             } else {
@@ -1202,6 +1227,21 @@ impl Dock {
                 self.i_text(rt, brush, "Copiado", D2D_RECT_F { left: a.left + 36.0 * s, right: a.left + 100.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &t, D2D_RECT_F { left: a.left + 100.0 * s, right: a.right - 16.0 * s, ..a }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
+            AlertKind::Volumen(v) => {
+                unsafe { brush.SetColor(&fg) };
+                self.glyph(rt, brush, if v == 0 { '\u{E74F}' } else { '\u{E767}' }, icon_box(18.0 * s), 14.0 * s);
+                let pista = D2D_RECT_F { left: a.left + 42.0 * s, top: cy - 3.0 * s, right: a.right - 66.0 * s, bottom: cy + 3.0 * s };
+                let barra = |r| D2D1_ROUNDED_RECT { rect: r, radiusX: 3.0 * s, radiusY: 3.0 * s };
+                unsafe {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * alpha));
+                    rt.FillRoundedRectangle(&barra(pista), brush);
+                    if v > 0 {
+                        brush.SetColor(&fg);
+                        rt.FillRoundedRectangle(&barra(D2D_RECT_F { right: pista.left + (pista.right - pista.left) * v as f32 / 100.0, ..pista }), brush);
+                    }
+                }
+                self.i_text(rt, brush, &format!("{v} %"), D2D_RECT_F { left: a.right - 60.0 * s, right: a.right - 16.0 * s, ..a }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_TRAILING, fg);
+            }
             AlertKind::Song => {
                 let m = self.media.clone().unwrap_or_default();
                 let r = icon_box(44.0 * s);
@@ -1249,22 +1289,22 @@ impl Dock {
                 self.i_text(rt, brush, &sub, D2D_RECT_F { left: a.left + 50.0 * s, top: cy, right: a.right - 16.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
             }
             AlertKind::Version(v, nota) => {
-                // Losa azul con la flecha (como el botón del dock), título, novedad y botón.
+                // Losa del color de acento con la flecha (como el botón del dock), título, novedad y botón.
                 let r = icon_box(40.0 * s);
                 unsafe {
-                    brush.SetColor(&hex(0x0A84FF, alpha));
+                    brush.SetColor(&crate::gfx::acento(alpha));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 11.0 * s, radiusY: 11.0 * s }, brush);
-                    brush.SetColor(&color(1.0, 1.0, 1.0, alpha));
+                    brush.SetColor(&crate::gfx::sobre_acento(alpha));
                 }
                 self.glyph(rt, brush, '\u{E896}', r, 18.0 * s);
                 let btn = D2D_RECT_F { left: a.right - 108.0 * s, top: cy - 15.0 * s, right: a.right - 14.0 * s, bottom: cy + 15.0 * s };
                 self.island.hits.push((btn, IHit::Actualizar));
                 let hover = self.island.hover_hit == Some(IHit::Actualizar);
                 unsafe {
-                    brush.SetColor(&hex(0x0A84FF, if hover { 1.0 } else { 0.85 } * alpha));
+                    brush.SetColor(&crate::gfx::acento(if hover { 1.0 } else { 0.85 } * alpha));
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: btn, radiusX: 15.0 * s, radiusY: 15.0 * s }, brush);
                 }
-                self.i_text(rt, brush, "Actualizar", btn, 12.5, 700, DWRITE_TEXT_ALIGNMENT_CENTER, color(1.0, 1.0, 1.0, alpha));
+                self.i_text(rt, brush, "Actualizar", btn, 12.5, 700, DWRITE_TEXT_ALIGNMENT_CENTER, crate::gfx::sobre_acento(alpha));
                 let tx = r.right + 12.0 * s;
                 self.i_text(rt, brush, &format!("liquid-shell {v}"), D2D_RECT_F { left: tx, top: cy - 19.0 * s, right: btn.left - 10.0 * s, bottom: cy + 1.0 * s }, 14.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
                 self.i_text(rt, brush, &nota, D2D_RECT_F { left: tx, top: cy, right: btn.left - 10.0 * s, bottom: cy + 18.0 * s }, 12.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);

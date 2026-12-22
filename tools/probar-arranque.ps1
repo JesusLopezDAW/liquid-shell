@@ -14,6 +14,7 @@ public static class W {
   public struct R { public int L, T, Rr, B; }
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
@@ -24,6 +25,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -55,6 +58,8 @@ function Comprobar($que, $espero) {
     if ($hay -cne $espero) { Captura 'fallo-buscador'; throw "Buscador, ${que}: se esperaba '$espero' y hay '$hay'" }
 }
 $p = $null
+# RAM privada en cada paso, para ver cuál la hace crecer.
+function Memoria($paso) { $p.Refresh(); "RAM privada, ${paso}: {0:N1} MB, {1} hilos, {2} identificadores" -f ($p.PrivateMemorySize64 / 1MB), $p.Threads.Count, $p.HandleCount | Tee-Object (Join-Path $Salida 'consumo.txt') -Append }
 function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $paso (código $($p.ExitCode))" } }
 
 $pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -62,7 +67,7 @@ $cx = $pant.Width / 2
 Captura '0-antes'
 # El atajo Alt+Espacio viene apagado: en GitHub se enciende para probarlo.
 $ajustes = Join-Path $env:APPDATA 'liquid-shell\ajustes.txt'
-if ($env:GITHUB_ACTIONS) { New-Item -ItemType Directory -Force (Split-Path $ajustes) | Out-Null; Set-Content $ajustes 'atajo_inicio=si' }
+if ($env:GITHUB_ACTIONS) { New-Item -ItemType Directory -Force (Split-Path $ajustes) | Out-Null; Set-Content $ajustes "atajo_inicio=si`nidioma=es" }
 $bloc = Start-Process charmap.exe -PassThru
 Start-Sleep 3
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
@@ -122,8 +127,34 @@ if ($dock) {
             Teclas '% '; Start-Sleep 1
             if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-atajo'; throw "Alt+Espacio: el menú tenía que quedar abierto = $abierto" }
         }
+        # La tecla Windows sola abre y cierra el nuestro (y se puede escribir en él); Win + E sigue siendo del Explorador.
+        foreach ($abierto in $true, $false) {
+            [W]::Teclas(0x5B); Start-Sleep 1
+            if ($abierto) { Teclas '12*4'; Captura '3h-tecla-windows' }
+            if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-tecla-windows'; throw "tecla Windows: el menú tenía que quedar abierto = $abierto" }
+            if ($abierto) { Teclas '^a' '^c'; Comprobar 'escribir tras la tecla Windows' '12*4' }
+        }
+        $antes = (New-Object -ComObject Shell.Application).Windows().Count
+        # La primera ventana del Explorador tarda lo suyo en un Windows recién creado: se espera hasta 20 s.
+        [W]::Teclas(0x5B, 0x45); $reloj = [Diagnostics.Stopwatch]::StartNew()
+        do { Start-Sleep 1; $luego = (New-Object -ComObject Shell.Application).Windows() } while ($luego.Count -le $antes -and $reloj.Elapsed.TotalSeconds -lt 20)
+        "Win + E: $($luego.Count - $antes) ventana(s) nueva(s) a los {0:N0} s" -f $reloj.Elapsed.TotalSeconds
+        if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -or $luego.Count -le $antes) { Captura 'fallo-win-e'; throw 'Win + E ya no abre el Explorador' }
+        $luego | ForEach-Object { $_.Quit() }; Start-Sleep 1
+        # Win + 3: la tercera app del dock es la de prueba (tras el Explorador y Edge). Si no está
+        # delante la trae; si lo está, la minimiza.
+        foreach ($minimizada in $true, $false) {
+            foreach ($vez in 1..2) {
+                [W]::Teclas(0x5B, 0x33); Start-Sleep 2
+                if ([W]::IsIconic($app) -eq $minimizada) { break }
+            }
+            "Win + 3: minimizada = $([W]::IsIconic($app))"
+            if ([W]::IsIconic($app) -ne $minimizada) { Captura 'fallo-win-numero'; throw "Win + número: la app tenía que quedar minimizada = $minimizada" }
+        }
+        [W]::SetForegroundWindow($app) | Out-Null
+        if ([W]::GetAsyncKeyState(0x5B) -lt 0) { throw 'la tecla Windows se ha quedado pulsada' }
     }
-    Vivo 'menú de inicio'
+    Vivo 'menú de inicio'; Start-Sleep 5; Memoria 'tras el menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
     # Las apps empiezan después del botón de inicio y su línea.
     for ($x = $dock.L + 121; $x -lt $cx + 40; $x += 44) {
@@ -168,7 +199,7 @@ if ($env:GITHUB_ACTIONS) {
     Vivo 'escritorios'
 }
 "Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
-Vivo 'dock'
+Vivo 'dock'; Memoria 'tras el dock, el calendario y los menús'
 
 # Configuración
 Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'
@@ -177,13 +208,76 @@ Vivo 'configuración'
 $p.Refresh(); $abierto = $p.PrivateMemorySize64 / 1MB
 Teclas '{ESC}'; Start-Sleep 6; $p.Refresh()
 "RAM privada con Configuración abierta {0:N1} MB | cerrada {1:N1} MB" -f $abierto, ($p.PrivateMemorySize64 / 1MB) | Tee-Object (Join-Path $Salida 'consumo.txt') -Append
-Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6b-configuracion-otra-vez'
-Vivo 'configuración otra vez'
+# Los apartados de la barra lateral (36 px cada uno).
+function Apartado($n) {
+    $panel = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' -and $_.Vis } | Select-Object -First 1
+    if (-not $panel) { Captura 'fallo-configuracion'; throw 'la Configuración no está abierta' }
+    Mover ($panel.L + 90) ($panel.T + 18 + 36 + 36 * $n + 18); Clic 2 4; Start-Sleep 1
+}
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3
+foreach ($n in 1..6) { Apartado $n; Captura "6-configuracion-$n" }
+Apartado 0; Vivo 'configuración otra vez'
 
 # Cierre limpio
 Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue
 Start-Process $Exe -ArgumentList '--quit' -Wait
 if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit' }
+# Widgets del escritorio: salen los tres, debajo de las ventanas, y se mueven arrastrándolos.
+if ($env:GITHUB_ACTIONS) {
+    Set-Content $ajustes "widgets=si`nacento=1`nidioma=en"
+    $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru; Start-Sleep 8
+    Memoria 'con los tres widgets, al arrancar'
+    # Edge (lo ha abierto la prueba) no se deja minimizar en su primera vez.
+    Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+    # «Mostrar escritorio» sube el escritorio por encima de todo: los widgets tienen que seguir a la vista.
+    [W]::Teclas(0x5B, 0x44); Start-Sleep 4
+    Captura '8-widgets'
+    function Widgets { Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellWidget' -and $_.Vis } }
+    $w = @(Widgets)
+    if ($w.Count -ne 3) { throw "widgets: hay $($w.Count) y tenían que ser 3" }
+    $uno = $w | Sort-Object T | Select-Object -First 1
+    Mover ($uno.L + 60) ($uno.T + 60); [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    foreach ($d in 80, 160, 240, 320) { Mover ($uno.L + 60 - $d) ($uno.T + 60 + $d / 4); Start-Sleep -Milliseconds 100 }
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 1
+    $luego = Widgets | Where-Object { $_.H -eq $uno.H }
+    "Widget: de $($uno.L),$($uno.T) a $($luego.L),$($luego.T)"
+    Clic 8 16; Start-Sleep 1; Captura '8b-widgets-menu'
+    if ($luego.L -gt $uno.L - 200) { throw 'el widget no se ha movido al arrastrarlo' }
+    Teclas '{ESC}'
+    # Tirando de la esquina crece, siempre cuadrado.
+    Mover ($luego.R - 6) ($luego.B - 6); [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    foreach ($d in 20, 40, 64) { Mover ($luego.R - 6 + $d) ($luego.B - 6 + $d); Start-Sleep -Milliseconds 150 }
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 1
+    $crecido = Widgets | Where-Object { $_.H -eq $uno.H }
+    "Widget: de $($luego.R - $luego.L) a $($crecido.R - $crecido.L) x $($crecido.B - $crecido.T)"
+    Captura '8b-widget-grande'
+    if ($crecido.R - $crecido.L -ne 232 -or $crecido.B - $crecido.T -ne 232) { throw 'el widget no ha tomado el tamaño al tirar de su esquina' }
+    # Con un fondo claro, las letras pasan a negro.
+    $claro = Join-Path $Salida 'fondo-claro.bmp'
+    $img = New-Object System.Drawing.Bitmap 64, 48; $g = [System.Drawing.Graphics]::FromImage($img); $g.Clear([System.Drawing.Color]::FromArgb(236, 226, 210)); $img.Save($claro, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $img.Dispose()
+    $fondo = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+    [W]::SystemParametersInfo(0x14, 0, $claro, 3) | Out-Null; Start-Sleep 4; Captura '8b-widgets-fondo-claro'
+    [W]::SystemParametersInfo(0x14, 0, $fondo, 3) | Out-Null; Start-Sleep 3
+    # Una ventana traída delante los tapa.
+    [W]::ShowWindow($app, 9) | Out-Null; [W]::SetForegroundWindow($app) | Out-Null; Start-Sleep 3; Captura '8c-widgets-debajo'
+    Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '8d-acento-ingles'
+    Apartado 4; Captura '8d-ajustes-widgets'
+    # El reloj, pequeño, y otro cristal: se ve al momento detrás del panel.
+    $panel = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' -and $_.Vis } | Select-Object -First 1
+    foreach ($f in 0, 1, 2) { Mover ($panel.R - 18 - 235) ($panel.T + 18 + 36 + 48 + 10 + 24 + 40 * $f); Clic 2 4; Start-Sleep -Milliseconds 700 }
+    Captura '8d-widgets-pequenos'
+    if (@(Widgets | Where-Object { $_.R - $_.L -eq 120 }).Count -ne 3) { throw 'los widgets no han pasado a pequeños desde la Configuración' }
+    Get-Content (Join-Path (Split-Path $ajustes) 'widgets.txt')
+    Teclas '{ESC}'; Start-Sleep 1
+    [W]::Teclas(0x5B); Start-Sleep 3; Captura '8e-inicio-ingles'; Teclas '{ESC}'
+    $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+    Mover ($dock.R - 66) ($dock.B - 48); Start-Sleep 1; Clic 2 4; Start-Sleep 1; Captura '8f-calendario-ingles'; Teclas '{ESC}'
+    Vivo 'widgets'
+    Get-Content (Join-Path (Split-Path $ajustes) 'widgets.txt')
+    Start-Process $Exe -ArgumentList '--quit' -Wait
+    if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit (widgets)' }
+    Remove-Item $ajustes, (Join-Path (Split-Path $ajustes) 'widgets.txt') -ErrorAction SilentlyContinue
+}
 Stop-Process -Id $bloc.Id -Force -ErrorAction SilentlyContinue
 Get-Content (Join-Path $Salida 'cursor.txt') -ErrorAction SilentlyContinue
 'Todo bien'

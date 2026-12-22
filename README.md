@@ -46,8 +46,9 @@ Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja,
 - Apps fijadas y ventanas abiertas agrupadas por app (también las de la Microsoft Store), con indicador de la activa.
 - Magnificación al pasar el ratón, como en macOS. Se esconde cuando una ventana lo tapa.
 - Reordena arrastrando; clic derecho para abrir, fijar, cambiar de ventana o cerrar.
+- Win + 1 a 9 para ir a cada app, botón central para abrir otra ventana y la rueda para el volumen.
 - CPU y RAM en anillos; reloj con calendario y festivos.
-- **Menú de inicio propio**: apps, archivos, cuentas y acciones desde un buscador. Con Alt + Espacio si lo activas en Configuración.
+- **Menú de inicio propio**: apps, archivos, páginas de la Configuración de Windows, cuentas y cambios de unidades desde un buscador. Se abre con la tecla Windows y, si lo activas en Configuración, con Alt + Espacio.
 - **Carpetas en cascada**: para un archivo arrastrado sobre una carpeta y salen sus subcarpetas en menús, como en macOS.
 - **Escritorios virtuales**: con dos o más, un botón para ver en cuál estás, cambiar, crear y cerrar.
 
@@ -65,7 +66,7 @@ Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja,
 Wi-Fi y Bluetooth, lo que suena, modo oscuro, captura, notificaciones, brillo del monitor, sonido con selector de salida y las apps en segundo plano (bandeja) con su clic y su menú.
 
 ### Extras
-Cursores estilo Mac (opcionales) e icono y marca propios.
+Widgets de escritorio transparentes y del tamaño que quieras (reloj, CPU y RAM, Claude), ocho colores de acento, tema claro u oscuro, español e inglés. Todo se elige en una Configuración por apartados. Cursores estilo Mac (opcionales) e icono y marca propios.
 
 ## Privacidad
 

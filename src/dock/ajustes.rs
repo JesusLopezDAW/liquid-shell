@@ -1,6 +1,7 @@
-//! Panel de Configuración: qué se ve (isla, CPU/RAM, Claude), la isla con ventanas
-//! maximizadas, la cuenta de Claude, el tema y el consumo, con un medidor de lo que gasta
-//! liquid-shell en ese momento.
+//! Panel de Configuración: a la izquierda, los apartados (`PAGINAS`); a la derecha, el abierto. El
+//! último, Consumo, lleva un medidor de lo que gasta liquid-shell en ese momento.
+//!
+//! Todos los apartados comparten el alto del más largo: el panel no da saltos al cambiar.
 //!
 //! Se dibuja en la misma ventana emergente que los demás paneles. Los cambios se aplican al
 //! momento y se guardan en `%APPDATA%\liquid-shell\ajustes.txt`.
@@ -24,6 +25,7 @@ pub enum Opt {
     Inicio,
     InicioPropio,
     Atajo,
+    TeclaWin,
     Cascada,
     Escritorios,
     Isla,
@@ -32,8 +34,12 @@ pub enum Opt {
     Productividad,
     Animaciones,
     Lupa,
+    Widgets,
+    Rueda,
     /// Mostrar en el dock el widget de la cuenta n (Configuración › Cuentas).
     Cuenta(u8),
+    /// El widget n del escritorio.
+    Widget(u8),
 }
 
 /// Selectores de varias opciones.
@@ -42,44 +48,82 @@ pub enum Seg {
     IslaMax,
     IslaForma,
     Tema,
+    Idioma,
     Refresco,
+    /// Apartado abierto.
+    Pagina,
+    /// Cristal de los widgets y tamaño del widget n.
+    Cristal,
+    Tamano(u8),
     /// En qué pantalla sale el dock / la isla (0 = todas).
     DockPant,
     IslaPant,
 }
 
 // Medidas (lógicas, rejilla de 4).
-const COL_W: f32 = 300.0;
-const COL_GAP: f32 = 12.0;
-pub const SETTINGS_W: f32 = PANEL_PAD * 2.0 + COL_W * 2.0 + COL_GAP;
+/// Barra lateral con los apartados y, a su derecha, el contenido del abierto.
+const LATERAL_W: f32 = 184.0;
+const CONT_W: f32 = 416.0;
+const COL_GAP: f32 = 16.0;
+pub const SETTINGS_W: f32 = PANEL_PAD * 2.0 + LATERAL_W + COL_GAP + CONT_W;
 const TITLE_H: f32 = 32.0;
+/// Cabecera de cada lado: «Configuración» y el nombre del apartado.
+const CAB_H: f32 = 36.0;
 const ROW_H: f32 = 40.0;
+/// Fila con un selector.
+const FILA_H: f32 = 44.0;
+const PAG_H: f32 = 36.0;
 const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
+/// Línea de explicación al pie de una tarjeta.
+const NOTA_H: f32 = 24.0;
 
-const H_ELEMENTOS: f32 = TITLE_H + 9.0 * ROW_H + 8.0;
-const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
-/// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
-const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
-/// Tarjeta de cuentas: la principal, una fila por cuenta y los botones de sesión.
+/// (símbolo, color, nombre)
+const PAGINAS: [(char, u32, &str); 7] = [
+    ('\u{E790}', 0xBF5AF2, "Apariencia"),
+    ('\u{E90E}', 0x0A84FF, "Dock"),
+    ('\u{E80F}', 0x30B0C7, "Inicio"),
+    ('\u{E7F4}', 0x5E5CE6, "Dynamic Island"),
+    ('\u{E80A}', 0xFF375F, "Widgets"),
+    ('\u{E8BD}', 0xD97757, "Claude y cuentas"),
+    ('\u{E9D9}', 0x34C759, "Consumo"),
+];
+pub const PAG_WIDGETS: usize = 4;
+
+/// Alto de una tarjeta sin título con `n` filas de interruptor.
+const fn h_filas(n: usize) -> f32 {
+    n as f32 * ROW_H + 8.0
+}
+const H_ISLA: f32 = FILA_H * 2.0 + 26.0 + SEG_H + NOTA_H + 12.0;
+const H_MEDIDOR: f32 = 14.0 + 60.0 + NOTA_H + 12.0;
+
+/// Tarjeta de cuentas: una fila por cuenta y los botones para añadir.
 fn h_cuentas(n: usize) -> f32 {
     TITLE_H + n.max(1) as f32 * ROW_H + 8.0 + 32.0 + 14.0
 }
-const H_CONSUMO: f32 = TITLE_H + 3.0 * ROW_H + 8.0 + 60.0 + 8.0 + 18.0 + 12.0;
 
-fn left_h(_n: usize) -> f32 {
-    H_ELEMENTOS + H_ISLA + H_SELECTOR + CC_GAP * 2.0
+/// Alto del contenido de un apartado con `n` cuentas.
+fn h_pagina(p: usize, n: usize) -> f32 {
+    let tarjetas: &[f32] = match p {
+        0 => &[FILA_H * 3.0 + 8.0, h_filas(1)],
+        1 => &[h_filas(2), h_filas(3), FILA_H + 8.0 + NOTA_H],
+        2 => &[h_filas(4)],
+        3 => &[h_filas(1), H_ISLA],
+        PAG_WIDGETS => &[h_filas(1), h_filas(3), FILA_H + 8.0 + NOTA_H, 56.0],
+        5 => &[h_filas(2), h_cuentas(n)],
+        _ => &[FILA_H + 8.0, H_MEDIDOR],
+    };
+    tarjetas.iter().sum::<f32>() + CC_GAP * (tarjetas.len() - 1) as f32
 }
 
-/// Tarjeta de pantallas: dock e isla, cada uno con su selector, y una explicación.
-const H_PANTALLAS: f32 = TITLE_H + SEG_H + 10.0 + SEG_H + 8.0 + 18.0 + 12.0;
-
-fn right_h(n: usize) -> f32 {
-    h_cuentas(n) + H_PANTALLAS + H_CONSUMO + CC_GAP * 2.0
+/// Alto de las dos columnas.
+fn h_cuerpo(n: usize) -> f32 {
+    let lateral = CAB_H + PAGINAS.len() as f32 * PAG_H + 40.0;
+    (0..PAGINAS.len()).map(|p| CAB_H + h_pagina(p, n)).fold(lateral, f32::max)
 }
 
 pub fn settings_h(n: usize, novedades: usize) -> f32 {
-    PANEL_PAD + 30.0 + h_novedades(novedades) + left_h(n).max(right_h(n)) + PANEL_PAD
+    PANEL_PAD + h_novedades(novedades) + h_cuerpo(n) + PANEL_PAD
 }
 
 /// Tarjeta de versión nueva (arriba, a todo el ancho): título, hasta 4 líneas de notas y el botón.
@@ -116,6 +160,7 @@ impl Dock {
             Tema::Claro => true,
             Tema::Auto => crate::config::windows_light(),
         };
+        gfx::set_acento(gfx::ACENTOS[self.cfg.acento]);
         if light == gfx::is_light() && self.theme_applied {
             return;
         }
@@ -128,6 +173,7 @@ impl Dock {
         self.panel.glass.apply_theme();
         self.tip.glass.apply_theme();
         crate::menu::apply_theme();
+        self.widgets_repintar();
         self.invalidate_todas();
         if self.panel.visible() {
             self.draw_panel();
@@ -152,6 +198,7 @@ impl Dock {
         self.rebuild_items();
         // Pantallas: crea o quita docks e islas y aplica la isla a todas.
         self.rehacer_pantallas();
+        self.widgets_aplicar();
         self.usar_panel();
         self.apply_theme();
     }
@@ -209,6 +256,10 @@ impl Dock {
                 Tema::Claro => 1,
                 Tema::Auto => 2,
             },
+            Seg::Idioma => self.cfg.idioma,
+            Seg::Pagina => self.aj_pagina,
+            Seg::Cristal => self.cfg.cristal,
+            Seg::Tamano(i) => self.widget_tamano(i as usize),
             Seg::Refresco => match self.cfg.refresco {
                 5 => 1,
                 10 => 2,
@@ -224,7 +275,7 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
+        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::TeclaWin, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa, Opt::Widgets, Opt::Rueda, Opt::Widget(0), Opt::Widget(1), Opt::Widget(2)];
         opts.extend((0..self.cuentas.len().min(255)).map(|i| Opt::Cuenta(i as u8)));
         for o in opts {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
@@ -244,7 +295,7 @@ impl Dock {
             }
             moving |= p.paso(dt) | l.paso(dt);
         }
-        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Refresco, Seg::DockPant, Seg::IslaPant] {
+        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Idioma, Seg::Refresco, Seg::DockPant, Seg::IslaPant, Seg::Pagina, Seg::Cristal, Seg::Tamano(0), Seg::Tamano(1), Seg::Tamano(2)] {
             let target = self.seg_index(seg) as f32;
             let x = self.segs.entry(seg).or_insert(gfx::Muelle::apple(target, 0.5, 0.2, 0.002));
             x.o = target;
@@ -262,6 +313,7 @@ impl Dock {
             Opt::Inicio => self.cfg.inicio,
             Opt::InicioPropio => self.cfg.inicio_propio,
             Opt::Atajo => self.cfg.atajo,
+            Opt::TeclaWin => self.cfg.tecla_win,
             Opt::Cascada => self.cfg.cascada,
             Opt::Escritorios => self.cfg.escritorios,
             Opt::Isla => self.cfg.isla,
@@ -270,7 +322,10 @@ impl Dock {
             Opt::Productividad => self.cfg.productividad,
             Opt::Animaciones => self.cfg.animaciones,
             Opt::Lupa => self.cfg.lupa,
+            Opt::Widgets => self.cfg.widgets,
+            Opt::Rueda => self.cfg.rueda,
             Opt::Cuenta(i) => self.cuentas.get(i as usize).is_some_and(|c| c.visible),
+            Opt::Widget(i) => self.wid_guardado[i as usize].puesto,
         }
     }
 
@@ -288,6 +343,7 @@ impl Dock {
                     Opt::Inicio => self.cfg.inicio = !self.cfg.inicio,
                     Opt::InicioPropio => self.cfg.inicio_propio = !self.cfg.inicio_propio,
                     Opt::Atajo => self.cfg.atajo = !self.cfg.atajo,
+                    Opt::TeclaWin => self.cfg.tecla_win = !self.cfg.tecla_win,
                     Opt::Cascada => self.cfg.cascada = !self.cfg.cascada,
                     Opt::Escritorios => self.cfg.escritorios = !self.cfg.escritorios,
                     Opt::Isla => self.cfg.isla = !self.cfg.isla,
@@ -296,6 +352,9 @@ impl Dock {
                     Opt::Productividad => self.cfg.productividad = !self.cfg.productividad,
                     Opt::Animaciones => self.cfg.animaciones = !self.cfg.animaciones,
                     Opt::Lupa => self.cfg.lupa = !self.cfg.lupa,
+                    Opt::Widgets => self.cfg.widgets = !self.cfg.widgets,
+                    Opt::Rueda => self.cfg.rueda = !self.cfg.rueda,
+                    Opt::Widget(i) => self.widget_cambiar(i as usize),
                     Opt::Cuenta(i) => {
                         if let Some(c) = self.cuentas.get_mut(i as usize) {
                             c.visible = !c.visible;
@@ -304,6 +363,12 @@ impl Dock {
                     }
                 }
                 self.apply_settings();
+            }
+            Hit::Acento(n) => {
+                self.cfg.acento = n;
+                self.apply_settings();
+                self.invalidate_todas();
+                self.widgets_repintar();
             }
             Hit::Seg(Seg::IslaMax, n) => {
                 self.cfg.isla_max = [IslaMax::Esconder, IslaMax::Rayita, IslaMax::Visible][n.min(2)];
@@ -317,6 +382,22 @@ impl Dock {
                 self.cfg.tema = [Tema::Oscuro, Tema::Claro, Tema::Auto][n.min(2)];
                 self.apply_settings();
             }
+            Hit::Seg(Seg::Idioma, n) => {
+                self.cfg.idioma = n.min(2);
+                crate::idioma::elegir(crate::config::IDIOMAS[self.cfg.idioma]);
+                self.apply_settings();
+                self.invalidate_todas();
+                self.widgets_repintar();
+            }
+            Hit::Seg(Seg::Pagina, n) => self.aj_pagina = n.min(PAGINAS.len() - 1),
+            Hit::Seg(Seg::Cristal, n) => {
+                self.cfg.cristal = n.min(crate::config::CRISTALES.len() - 1);
+                self.apply_settings();
+                self.widgets_repintar();
+                self.widgets_mirar_fondo();
+            }
+            Hit::Seg(Seg::Tamano(i), n) => self.widget_poner_tamano(i as usize, n),
+            Hit::OrdenarWidgets => self.widgets_en_columna(),
             Hit::Seg(Seg::Refresco, n) => {
                 self.cfg.refresco = [2, 5, 10][n.min(2)];
                 self.apply_settings();
@@ -398,151 +479,279 @@ impl Dock {
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
         let s = self.scale_dpi;
         let fg = ink(1.0);
-        let muted = ink(0.58);
-        let gap = CC_GAP * s;
         unsafe {
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             gfx::liquid_glass(&rt, pw as f32, ph as f32, PANEL_RADIUS * s, s);
-            let Ok(brush) = rt.CreateSolidColorBrush(&fg, None) else { return };
-            let l = PANEL_PAD * s;
-            let r = pw as f32 - PANEL_PAD * s;
-            let mut y = PANEL_PAD * s;
-            let head = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s };
-            self.label(&rt, &brush, "Configuración", head, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            self.label(&rt, &brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), head, 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
-            y += 30.0 * s;
-            y = self.draw_novedades(&rt, &brush, l, y, r - l);
-            let n = self.cuentas.len();
-            let bottom = y + left_h(n).max(right_h(n)) * s;
-            let (lx, rx) = (l, l + (COL_W + COL_GAP) * s);
-            let cw = COL_W * s;
-
-            // --- Columna izquierda ---
-            let mut cy = y;
-            let rc = self.card(&rt, &brush, lx, cy, cw, H_ELEMENTOS, "Elementos", None);
-            let atajo = if self.atajo_ocupado { "Lo está usando otro programa" } else { "Abre y cierra este menú" };
-            let rows = [
-                (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock"),
-                (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),
-                (Opt::Atajo, '\u{E765}', 0x5E5CE6, "Atajo Alt + Espacio", atajo),
-                (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una"),
-                (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más"),
-                (Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba"),
-                (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock"),
-                (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones"),
-                (Opt::Productividad, '\u{E821}', 0xFF9F0A, "Apartado de Productividad", "Claude y su uso juntos, entre rayas"),
-            ];
-            for (n, (o, g, c, name, sub)) in rows.into_iter().enumerate() {
-                let top = rc.top + (TITLE_H + n as f32 * ROW_H) * s;
-                self.switch_row(&rt, &brush, rc.left, rc.right, top, o, g, c, name, sub, match o {
-                    Opt::Productividad => self.cfg.claude,
-                    Opt::InicioPropio => self.cfg.inicio,
-                    Opt::Atajo => self.cfg.inicio_propio,
-                    _ => true,
-                });
-            }
-            cy += (H_ELEMENTOS) * s + gap;
-
-            let isla_on = self.cfg.isla;
-            let rc = self.card(&rt, &brush, lx, cy, cw, H_ISLA, "Dynamic Island", None);
-            // Forma: etiqueta a la izquierda y selector a la derecha.
-            let fy = rc.top + TITLE_H * s;
-            self.label(&rt, &brush, "Forma", D2D_RECT_F { left: rc.left + 14.0 * s, top: fy, right: rc.left + 120.0 * s, bottom: fy + SEG_H * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            let formr = D2D_RECT_F { left: rc.right - 194.0 * s, top: fy, right: rc.right - 14.0 * s, bottom: fy + SEG_H * s };
-            self.segmented(&rt, &brush, formr, Seg::IslaForma, &["Integrada", "Flotante"], usize::from(self.cfg.isla_flotante), isla_on);
-            let my = fy + (SEG_H + 12.0) * s;
-            self.label(&rt, &brush, "Con una ventana maximizada", D2D_RECT_F { left: rc.left + 14.0 * s, top: my, right: rc.right - 14.0 * s, bottom: my + 18.0 * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            let sel = match self.cfg.isla_max {
-                IslaMax::Esconder => 0,
-                IslaMax::Rayita => 1,
-                IslaMax::Visible => 2,
-            };
-            let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 18.0 * s, right: rc.right - 14.0 * s, bottom: my + (18.0 + SEG_H) * s };
-            self.segmented(&rt, &brush, segr, Seg::IslaMax, &["Esconderse", "Rayita", "Siempre visible"], sel, isla_on);
-            let desc = if !isla_on {
-                "Activa la Dynamic Island para elegir"
-            } else {
-                match self.cfg.isla_max {
-                    IslaMax::Esconder => "Sube y se esconde; acerca el ratón al borde para verla",
-                    IslaMax::Rayita => "Queda una rayita fina que se abre al pasar el ratón",
-                    IslaMax::Visible => "Se queda como siempre, aunque tape algo la ventana",
-                }
-            };
-            self.small(&rt, &brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, muted);
-            cy += H_ISLA * s + gap;
-
-            // La última tarjeta llega hasta abajo: las dos columnas acaban a la misma altura.
-            let h_last = (bottom - cy) / s;
-            let rc = self.card(&rt, &brush, lx, cy, cw, h_last, "Apariencia", None);
-            let sel = match self.cfg.tema {
-                Tema::Oscuro => 0,
-                Tema::Claro => 1,
-                Tema::Auto => 2,
-            };
-            let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + TITLE_H * s, right: rc.right - 14.0 * s, bottom: rc.top + (TITLE_H + SEG_H) * s };
-            self.segmented(&rt, &brush, segr, Seg::Tema, &["Oscuro", "Claro", "Automático"], sel, true);
-            let desc = match self.cfg.tema {
-                Tema::Auto => "Sigue el modo de las apps de Windows",
-                Tema::Claro => "Cristal blanco; la isla sigue siendo negra",
-                Tema::Oscuro => "Cristal ahumado, como hasta ahora",
-            };
-            self.small(&rt, &brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, muted);
-
-            // --- Columna derecha ---
-            let mut cy = y;
-            self.draw_account(&rt, &brush, rx, cy, cw);
-            cy += h_cuentas(self.cuentas.len()) * s + gap;
-            self.draw_pantallas(&rt, &brush, rx, cy, cw);
-            cy += H_PANTALLAS * s + gap;
-            let h_last = (bottom - cy) / s;
-            let rc = self.card(&rt, &brush, rx, cy, cw, h_last, "Consumo", None);
-            let rows = [
-                (Opt::Animaciones, '\u{E916}', 0xFF375F, "Animaciones suaves", "Sin ellas, todo cambia al instante"),
-                (Opt::Lupa, '\u{E71E}', 0x30B0C7, "Lupa del dock", "Los iconos crecen bajo el ratón"),
-            ];
-            for (n, (o, g, c, name, sub)) in rows.into_iter().enumerate() {
-                let top = rc.top + (TITLE_H + n as f32 * ROW_H) * s;
-                self.switch_row(&rt, &brush, rc.left, rc.right, top, o, g, c, name, sub, true);
-            }
-            // Refresco de CPU y RAM
-            let top = rc.top + (TITLE_H + 2.0 * ROW_H) * s;
-            let ic = Vector2 { X: rc.left + 28.0 * s, Y: top + ROW_H / 2.0 * s };
-            self.icon_badge(&rt, &brush, ic, '\u{E895}', 0x34C759);
-            let tx = rc.left + 52.0 * s;
-            self.label(&rt, &brush, "CPU y RAM cada", D2D_RECT_F { left: tx, top: ic.Y - 17.0 * s, right: rc.right - 140.0 * s, bottom: ic.Y + 1.0 * s }, 12.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            self.small(&rt, &brush, "Menos gasto", D2D_RECT_F { left: tx, top: ic.Y, right: rc.right - 140.0 * s, bottom: ic.Y + 16.0 * s }, muted);
-            let sel = match self.cfg.refresco {
-                5 => 1,
-                10 => 2,
-                _ => 0,
-            };
-            let segr = D2D_RECT_F { left: rc.right - 140.0 * s, top: ic.Y - 14.0 * s, right: rc.right - 14.0 * s, bottom: ic.Y + 14.0 * s };
-            self.segmented(&rt, &brush, segr, Seg::Refresco, &["2 s", "5 s", "10 s"], sel, self.cfg.sistema);
-
-            // Medidor
-            let my = top + ROW_H * s + 8.0 * s;
-            let sep = D2D_RECT_F { left: rc.left + 14.0 * s, top: my - 5.0 * s, right: rc.right - 14.0 * s, bottom: my - 4.0 * s };
-            brush.SetColor(&ink(0.08));
-            rt.FillRectangle(&sep, &brush);
-            let lec = self.lectura;
-            let tiles = [
-                (format!("{} MB", dec(lec.mem_mb, 0)), "Memoria"),
-                (format!("{} %", dec(lec.cpu, 1)), "CPU"),
-                (lec.gpu.map(|g| format!("{} %", dec(g, 1))).unwrap_or_else(|| "…".into()), "GPU"),
-            ];
-            let inner = (rc.right - rc.left) - 28.0 * s;
-            let tw = (inner - 2.0 * 8.0 * s) / 3.0;
-            for (n, (val, name)) in tiles.iter().enumerate() {
-                let tl = rc.left + 14.0 * s + n as f32 * (tw + 8.0 * s);
-                let tr = D2D_RECT_F { left: tl, top: my + 4.0 * s, right: tl + tw, bottom: my + 60.0 * s };
-                brush.SetColor(&ink(0.06));
-                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tr, radiusX: 10.0 * s, radiusY: 10.0 * s }, &brush);
-                self.label(&rt, &brush, val, D2D_RECT_F { top: tr.top + 8.0 * s, bottom: tr.top + 32.0 * s, ..tr }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
-                self.label(&rt, &brush, name, D2D_RECT_F { top: tr.top + 32.0 * s, bottom: tr.top + 50.0 * s, ..tr }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
-            }
-            let foot = format!("Media desde que arrancó: {} % de CPU · {}", dec(lec.cpu_media, 2), duracion(lec.uptime));
-            self.small(&rt, &brush, &foot, D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 68.0 * s, right: rc.right - 14.0 * s, bottom: my + 86.0 * s }, muted);
         }
+        let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&fg, None) }) else { return };
+        let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
+        let y = self.draw_novedades(&rt, &brush, l, PANEL_PAD * s, r - l);
+        self.draw_lateral(&rt, &brush, l, y, h_cuerpo(self.cuentas.len()));
+
+        let (x, w) = (r - CONT_W * s, CONT_W * s);
+        let pagina = self.aj_pagina.min(PAGINAS.len() - 1);
+        self.label(&rt, &brush, PAGINAS[pagina].2, D2D_RECT_F { left: x + 4.0 * s, top: y, right: r, bottom: y + 26.0 * s }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
+        let y = y + CAB_H * s;
+        match pagina {
+            0 => self.pag_apariencia(&rt, &brush, x, y, w),
+            1 => self.pag_dock(&rt, &brush, x, y, w),
+            2 => self.pag_inicio(&rt, &brush, x, y, w),
+            3 => self.pag_isla(&rt, &brush, x, y, w),
+            PAG_WIDGETS => self.pag_widgets(&rt, &brush, x, y, w),
+            5 => self.pag_cuentas(&rt, &brush, x, y, w),
+            _ => self.pag_consumo(&rt, &brush, x, y, w),
+        }
+    }
+
+    /// Los apartados, uno debajo de otro. La burbuja de cristal viaja al elegido.
+    fn draw_lateral(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, h: f32) {
+        let s = self.scale_dpi;
+        let rc = self.card(rt, brush, x, y, LATERAL_W * s, h, "", None);
+        let texto = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + 6.0 * s, right: rc.right - 8.0 * s, bottom: rc.top + 30.0 * s };
+        self.label(rt, brush, "Configuración", texto, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, ink(1.0));
+        let arriba = rc.top + CAB_H * s;
+        let fila = |v: f32| D2D_RECT_F { left: rc.left + 6.0 * s, top: arriba + (v * PAG_H + 1.0) * s, right: rc.right - 6.0 * s, bottom: arriba + ((v + 1.0) * PAG_H - 1.0) * s };
+        let v = self.segs.get(&Seg::Pagina).map_or(self.aj_pagina as f32, |m| m.v);
+        for (i, (g, c, nombre)) in PAGINAS.into_iter().enumerate() {
+            let (r, h) = (fila(i as f32), Hit::Seg(Seg::Pagina, i));
+            self.hits.push((r, h));
+            let rad = (r.bottom - r.top) / 2.0;
+            if i != self.aj_pagina && self.panel_hover == Some(h) {
+                unsafe {
+                    brush.SetColor(&ink(0.06));
+                    rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: rad, radiusY: rad }, brush);
+                }
+            }
+            if i == 0 {
+                gfx::glass_bubble(rt, fila(v), s, 1.0);
+            }
+            let cerca = (1.0 - (v - i as f32).abs()).clamp(0.0, 1.0);
+            let centro = Vector2 { X: r.left + 20.0 * s, Y: (r.top + r.bottom) / 2.0 };
+            self.insignia(rt, brush, centro, g, c, 11.0);
+            let tr = D2D_RECT_F { left: r.left + 38.0 * s, right: r.right - 6.0 * s, ..r };
+            self.label(rt, brush, nombre, tr, 12.5, if cerca > 0.5 { 700 } else { 500 }, DWRITE_TEXT_ALIGNMENT_LEADING, ink(0.72 + 0.28 * cerca));
+        }
+        let pie = D2D_RECT_F { left: texto.left, top: rc.bottom - 28.0 * s, right: texto.right, bottom: rc.bottom - 10.0 * s };
+        self.small(rt, brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), pie, ink(0.58));
+    }
+
+    /// Tarjeta con filas de interruptor. Devuelve la `y` de la siguiente tarjeta.
+    fn filas(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, filas: &[(Opt, char, u32, &str, &str, bool)]) -> f32 {
+        let s = self.scale_dpi;
+        let rc = self.card(rt, brush, x, y, w, h_filas(filas.len()), "", None);
+        for (n, &(o, g, c, nombre, sub, on)) in filas.iter().enumerate() {
+            self.switch_row(rt, brush, rc.left, rc.right, rc.top + (4.0 + n as f32 * ROW_H) * s, o, g, c, nombre, sub, on);
+        }
+        rc.bottom + CC_GAP * s
+    }
+
+    /// Fila con su nombre a la izquierda y un selector de `ancho` a la derecha.
+    fn fila_seg(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, top: f32, nombre: &str, seg: Seg, opciones: &[&str], ancho: f32, on: bool) {
+        let s = self.scale_dpi;
+        let cy = top + FILA_H / 2.0 * s;
+        let r = D2D_RECT_F { left: rc.right - (14.0 + ancho) * s, top: cy - SEG_H / 2.0 * s, right: rc.right - 14.0 * s, bottom: cy + SEG_H / 2.0 * s };
+        let tr = D2D_RECT_F { left: rc.left + 14.0 * s, right: r.left - 6.0 * s, ..r };
+        self.label(rt, brush, nombre, tr, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, ink(if on { 1.0 } else { 0.4 }));
+        let sel = self.seg_index(seg);
+        self.segmented(rt, brush, r, seg, opciones, sel, on);
+    }
+
+    /// Explicación al pie de una tarjeta.
+    fn nota(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, top: f32, t: &str) {
+        let s = self.scale_dpi;
+        self.small(rt, brush, t, D2D_RECT_F { left: rc.left + 14.0 * s, top, right: rc.right - 14.0 * s, bottom: top + 18.0 * s }, ink(0.58));
+    }
+
+    fn pag_apariencia(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let s = self.scale_dpi;
+        let rc = self.card(rt, brush, x, y, w, FILA_H * 3.0 + 8.0, "", None);
+        let fila = |n: f32| rc.top + (4.0 + n * FILA_H) * s;
+        self.fila_seg(rt, brush, rc, fila(0.0), "Tema", Seg::Tema, &["Oscuro", "Claro", "Automático"], 264.0, true);
+        self.colores(rt, brush, rc, fila(1.0));
+        self.fila_seg(rt, brush, rc, fila(2.0), "Idioma", Seg::Idioma, &["Auto", "Español", "English"], 264.0, true);
+        self.filas(rt, brush, x, rc.bottom + CC_GAP * s, w, &[(Opt::Animaciones, '\u{E916}', 0xFF375F, "Animaciones suaves", "Sin ellas todo cambia al instante y gasta algo menos", true)]);
+    }
+
+    /// Colores de acento: el elegido lleva un anillo.
+    fn colores(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, top: f32) {
+        let s = self.scale_dpi;
+        let (cy, r, paso) = (top + FILA_H / 2.0 * s, 9.0 * s, 33.0 * s);
+        let izq = rc.right - 14.0 * s - paso * gfx::ACENTOS.len() as f32;
+        self.label(rt, brush, "Color", D2D_RECT_F { left: rc.left + 14.0 * s, top: cy - 10.0 * s, right: izq, bottom: cy + 10.0 * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, ink(1.0));
+        for (n, rgb) in gfx::ACENTOS.into_iter().enumerate() {
+            let c = Vector2 { X: izq + (n as f32 + 0.5) * paso, Y: cy };
+            let h = Hit::Acento(n);
+            self.hits.push((D2D_RECT_F { left: c.X - paso / 2.0, top: cy - 14.0 * s, right: c.X + paso / 2.0, bottom: cy + 14.0 * s }, h));
+            let elegido = self.cfg.acento == n;
+            unsafe {
+                brush.SetColor(&hex(rgb, 1.0));
+                rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: r, radiusY: r }, brush);
+                if elegido || self.panel_hover == Some(h) {
+                    brush.SetColor(&ink(if elegido { 0.9 } else { 0.35 }));
+                    rt.DrawEllipse(&D2D1_ELLIPSE { point: c, radiusX: r + 3.5 * s, radiusY: r + 3.5 * s }, brush, 1.6 * s, None);
+                }
+            }
+        }
+    }
+
+    fn pag_dock(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let s = self.scale_dpi;
+        let y = self.filas(
+            rt,
+            brush,
+            x,
+            y,
+            w,
+            &[
+                (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock", true),
+                (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más", true),
+            ],
+        );
+        let y = self.filas(
+            rt,
+            brush,
+            x,
+            y,
+            w,
+            &[
+                (Opt::Lupa, '\u{E71E}', 0x30B0C7, "Lupa del dock", "Los iconos crecen bajo el ratón", true),
+                (Opt::Rueda, '\u{E767}', 0xFF453A, "Rueda sobre el dock", "Sube y baja el volumen", true),
+                (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una", true),
+            ],
+        );
+        let rc = self.card(rt, brush, x, y, w, FILA_H + 8.0 + NOTA_H, "", None);
+        self.fila_pantallas(rt, brush, rc, rc.top + 4.0 * s, Seg::DockPant, true);
+        let nota = if self.n_monitores > 1 { "Si el dock se esconde en una, se esconde en todas" } else { "Conecta otra pantalla para elegir dónde sale" };
+        self.nota(rt, brush, rc, rc.top + (4.0 + FILA_H) * s, nota);
+    }
+
+    /// En qué pantalla sale el dock o la isla: todas, la principal o una en concreto.
+    fn fila_pantallas(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, top: f32, seg: Seg, on: bool) {
+        let n = self.n_monitores;
+        let mut nombres: Vec<String> = vec!["Todas".into(), "Principal".into()];
+        nombres.extend((2..=n).map(|i| format!("Pantalla {i}")));
+        let opciones: Vec<&str> = nombres.iter().map(String::as_str).collect();
+        self.fila_seg(rt, brush, rc, top, "Pantallas", seg, &opciones, if n > 2 { 312.0 } else { 264.0 }, on && n > 1);
+    }
+
+    fn pag_inicio(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let ocupada = "Lo está usando otro programa";
+        let atajo = if self.atajo_ocupado { ocupada } else { "También abre este menú" };
+        let win = if self.win_ocupada { ocupada } else { "Abre este menú; con 1 a 9, una app" };
+        let (boton, propio) = (self.cfg.inicio, self.cfg.inicio_propio);
+        self.filas(
+            rt,
+            brush,
+            x,
+            y,
+            w,
+            &[
+                (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock", true),
+                (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows", boton),
+                (Opt::TeclaWin, '\u{F0E2}', 0x5856D6, "Tecla Windows", win, boton && propio),
+                (Opt::Atajo, '\u{E765}', 0x5E5CE6, "Atajo Alt + Espacio", atajo, propio),
+            ],
+        );
+    }
+
+    fn pag_isla(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let s = self.scale_dpi;
+        let y = self.filas(rt, brush, x, y, w, &[(Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba", true)]);
+        let on = self.cfg.isla;
+        let rc = self.card(rt, brush, x, y, w, H_ISLA, "", None);
+        self.fila_seg(rt, brush, rc, rc.top + 4.0 * s, "Forma", Seg::IslaForma, &["Integrada", "Flotante"], 264.0, on);
+        self.fila_pantallas(rt, brush, rc, rc.top + (4.0 + FILA_H) * s, Seg::IslaPant, on);
+        let my = rc.top + (8.0 + FILA_H * 2.0) * s;
+        self.label(rt, brush, "Con una ventana maximizada", D2D_RECT_F { left: rc.left + 14.0 * s, top: my, right: rc.right - 14.0 * s, bottom: my + 18.0 * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, ink(if on { 1.0 } else { 0.4 }));
+        let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: my + 22.0 * s, right: rc.right - 14.0 * s, bottom: my + (22.0 + SEG_H) * s };
+        let sel = self.seg_index(Seg::IslaMax);
+        self.segmented(rt, brush, segr, Seg::IslaMax, &["Esconderse", "Rayita", "Siempre visible"], sel, on);
+        let nota = match self.cfg.isla_max {
+            _ if !on => "Activa la Dynamic Island para elegir",
+            IslaMax::Esconder => "Sube y se esconde; acerca el ratón al borde para verla",
+            IslaMax::Rayita => "Queda una rayita fina que se abre al pasar el ratón",
+            IslaMax::Visible => "Se queda como siempre, aunque tape algo la ventana",
+        };
+        self.nota(rt, brush, rc, segr.bottom + 6.0 * s, nota);
+    }
+
+    fn pag_widgets(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        use super::widgets::{TAMANOS, TIPOS};
+        let s = self.scale_dpi;
+        let on = self.cfg.widgets;
+        let y = self.filas(rt, brush, x, y, w, &[(Opt::Widgets, '\u{E80A}', 0xFF375F, "Widgets del escritorio", "Sobre el fondo, debajo de tus ventanas", true)]);
+        // Uno por fila: si sale y de qué tamaño.
+        let rc = self.card(rt, brush, x, y, w, h_filas(TIPOS.len()), "", None);
+        let detalles = [('\u{E121}', 0x5E5CE6, "Fecha y hora"), ('\u{E9D9}', 0x0A84FF, "Uso del PC"), ('\u{E8BD}', 0xD97757, "Límites")];
+        for (i, (t, (g, c, sub))) in TIPOS.iter().zip(detalles).enumerate() {
+            let top = rc.top + (4.0 + i as f32 * ROW_H) * s;
+            let o = Opt::Widget(i as u8);
+            self.switch_row_r(rt, brush, rc.left, rc.right, top, o, g, c, t.2, sub, on, 200.0);
+            let cy = top + ROW_H / 2.0 * s;
+            let r = D2D_RECT_F { left: rc.right - 266.0 * s, top: cy - 14.0 * s, right: rc.right - 78.0 * s, bottom: cy + 14.0 * s };
+            let seg = Seg::Tamano(i as u8);
+            let sel = self.seg_index(seg);
+            self.segmented(rt, brush, r, seg, &TAMANOS.map(|t| t.0), sel, on && self.opt_value(o));
+        }
+        let rc = self.card(rt, brush, x, rc.bottom + CC_GAP * s, w, FILA_H + 8.0 + NOTA_H, "", None);
+        self.fila_seg(rt, brush, rc, rc.top + 4.0 * s, "Cristal", Seg::Cristal, &["Transparente", "Esmerilado", "Oscuro"], 288.0, on);
+        let nota = match self.cfg.cristal {
+            0 => "Se ve tu fondo; las letras, en blanco o en negro según lo claro que sea",
+            1 if !crate::config::transparencia() => "Enciende los efectos de transparencia de Windows para desenfocar",
+            1 => "Tu fondo desenfocado; las letras, según lo claro que sea",
+            _ => "Como los paneles; con el tema claro, blanco",
+        };
+        self.nota(rt, brush, rc, rc.top + (4.0 + FILA_H) * s, nota);
+        let rc = self.card(rt, brush, x, rc.bottom + CC_GAP * s, w, 56.0, "", None);
+        self.nota(rt, brush, D2D_RECT_F { right: rc.right - 160.0 * s, ..rc }, rc.top + 10.0 * s, "Arrástralos para moverlos y tira");
+        self.nota(rt, brush, D2D_RECT_F { right: rc.right - 160.0 * s, ..rc }, rc.top + 27.0 * s, "de su esquina para el tamaño");
+        let br = D2D_RECT_F { left: rc.right - 166.0 * s, top: rc.top + 12.0 * s, right: rc.right - 14.0 * s, bottom: rc.top + 44.0 * s };
+        if on {
+            self.button(rt, brush, br, "Ponerlos en columna", Hit::OrdenarWidgets, 0);
+        }
+    }
+
+    fn pag_cuentas(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let y = self.filas(
+            rt,
+            brush,
+            x,
+            y,
+            w,
+            &[
+                (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones", true),
+                (Opt::Productividad, '\u{E821}', 0xFF9F0A, "Apartado de Productividad", "Claude y su uso juntos, entre rayas", self.cfg.claude),
+            ],
+        );
+        self.draw_account(rt, brush, x, y, w);
+    }
+
+    fn pag_consumo(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
+        let s = self.scale_dpi;
+        let (fg, muted) = (ink(1.0), ink(0.58));
+        let rc = self.card(rt, brush, x, y, w, FILA_H + 8.0, "", None);
+        self.fila_seg(rt, brush, rc, rc.top + 4.0 * s, "Leer CPU y RAM cada", Seg::Refresco, &["2 s", "5 s", "10 s"], 200.0, self.cfg.sistema);
+        // Medidor
+        let rc = self.card(rt, brush, x, rc.bottom + CC_GAP * s, w, H_MEDIDOR, "", None);
+        let lec = self.lectura;
+        let tiles = [
+            (format!("{} MB", dec(lec.mem_mb, 0)), "Memoria"),
+            (format!("{} %", dec(lec.cpu, 1)), "CPU"),
+            (lec.gpu.map(|g| format!("{} %", dec(g, 1))).unwrap_or_else(|| "…".into()), "GPU"),
+        ];
+        let tw = (w - (28.0 + 16.0) * s) / 3.0;
+        for (n, (val, name)) in tiles.iter().enumerate() {
+            let tl = rc.left + 14.0 * s + n as f32 * (tw + 8.0 * s);
+            let tr = D2D_RECT_F { left: tl, top: rc.top + 14.0 * s, right: tl + tw, bottom: rc.top + 74.0 * s };
+            unsafe {
+                brush.SetColor(&ink(0.06));
+                rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tr, radiusX: 10.0 * s, radiusY: 10.0 * s }, brush);
+            }
+            self.label(rt, brush, val, D2D_RECT_F { top: tr.top + 9.0 * s, bottom: tr.top + 33.0 * s, ..tr }, 17.0, 700, DWRITE_TEXT_ALIGNMENT_CENTER, fg);
+            self.label(rt, brush, name, D2D_RECT_F { top: tr.top + 33.0 * s, bottom: tr.top + 51.0 * s, ..tr }, 11.0, 500, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
+        }
+        let pie = format!("Media desde que arrancó: {} % de CPU · {}", dec(lec.cpu_media, 2), duracion(lec.uptime));
+        self.nota(rt, brush, rc, rc.top + 82.0 * s, &pie);
     }
 
     /// Líneas de notas que enseña la tarjeta de versión nueva (0 = no hay tarjeta).
@@ -613,32 +822,6 @@ impl Dock {
         }
     }
 
-    /// Pantallas: dónde salen el dock y la isla (todas, la principal o una en concreto).
-    fn draw_pantallas(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32) {
-        let s = self.scale_dpi;
-        let n = self.n_monitores;
-        let chip = if n == 1 { "1 pantalla".to_string() } else { format!("{n} pantallas") };
-        let gris = if gfx::is_light() { 0x6E6E73 } else { 0xAEAEB2 };
-        let rc = self.card(rt, brush, x, y, w, H_PANTALLAS, "Pantallas", Some((&chip, gris)));
-        let mut nombres: Vec<String> = vec!["Todas".into(), "Principal".into()];
-        nombres.extend((2..=n).map(|i| format!("Pantalla {i}")));
-        let labels: Vec<&str> = nombres.iter().map(String::as_str).collect();
-        let varias = n > 1;
-        let fg = ink(if varias { 1.0 } else { 0.4 });
-        let mut ty = rc.top + TITLE_H * s;
-        for (name, seg, on) in [("Dock", Seg::DockPant, true), ("Isla", Seg::IslaPant, self.cfg.isla)] {
-            let lr = D2D_RECT_F { left: rc.left + 14.0 * s, top: ty, right: rc.left + 70.0 * s, bottom: ty + SEG_H * s };
-            self.label(rt, brush, name, lr, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            let sr = D2D_RECT_F { left: rc.left + 70.0 * s, top: ty, right: rc.right - 14.0 * s, bottom: ty + SEG_H * s };
-            let sel = self.seg_index(seg);
-            self.segmented(rt, brush, sr, seg, &labels, sel, varias && on);
-            ty += (SEG_H + 10.0) * s;
-        }
-        let desc = if varias { "Si el dock se esconde en una, se esconde en todas" } else { "Conecta otra pantalla para elegir dónde salen" };
-        let dr = D2D_RECT_F { left: rc.left + 14.0 * s, top: ty - 2.0 * s, right: rc.right - 14.0 * s, bottom: ty + 16.0 * s };
-        self.small(rt, brush, desc, dr, ink(0.58));
-    }
-
     /// Tarjeta con título; devuelve su rectángulo. `chip`: texto y color a la derecha del título.
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, h: f32, title: &str, chip: Option<(&str, u32)>) -> D2D_RECT_F {
@@ -675,14 +858,18 @@ impl Dock {
 
     /// Icono blanco sobre un círculo de color (como los ajustes de iOS).
     fn icon_badge(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, c: Vector2, g: char, rgb: u32) {
+        self.insignia(rt, brush, c, g, rgb, 14.0);
+    }
+
+    fn insignia(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, c: Vector2, g: char, rgb: u32, radio: f32) {
         let s = self.scale_dpi;
-        let rad = 14.0 * s;
+        let rad = radio * s;
         unsafe {
             brush.SetColor(&hex(rgb, 1.0));
             rt.FillEllipse(&D2D1_ELLIPSE { point: c, radiusX: rad, radiusY: rad }, brush);
             brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
         }
-        self.glyph(rt, brush, g, D2D_RECT_F { left: c.X - rad, top: c.Y - rad, right: c.X + rad, bottom: c.Y + rad }, 13.0 * s);
+        self.glyph(rt, brush, g, D2D_RECT_F { left: c.X - rad, top: c.Y - rad, right: c.X + rad, bottom: c.Y + rad }, radio * 0.93 * s);
     }
 
     /// Fila con icono, nombre, explicación e interruptor. Toda la fila es pulsable.
@@ -721,7 +908,7 @@ impl Dock {
         let lens = l.v.clamp(0.0, 1.0);
         let track = D2D_RECT_F { left: right - 66.0 * s, top: c.Y - 14.0 * s, right: right - 14.0 * s, bottom: c.Y + 14.0 * s };
         let off = ink(0.16);
-        let on = hex(0x34C759, 1.0);
+        let on = gfx::encendido();
         let mix = |a: f32, b: f32| a + (b - a) * v;
         let (pad, kw, kh) = (3.0 * s, 32.0 * s, 22.0 * s);
         let travel = (track.right - track.left) - pad * 2.0 - kw;
@@ -794,14 +981,14 @@ impl Dock {
         }
     }
 
-    /// Botón en forma de píldora. `kind`: 0 normal, 1 principal (azul), 2 peligro.
+    /// Botón en forma de píldora. `kind`: 0 normal, 1 principal (color de acento), 2 peligro.
     fn button(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, t: &str, h: Hit, kind: u8) {
         let s = self.scale_dpi;
         self.hits.push((r, h));
         let hover = self.panel_hover == Some(h);
         let red = if gfx::is_light() { 0xD93A3A } else { 0xFF6B6B };
         let (fill, txt) = match kind {
-            1 => (hex(0x0A84FF, if hover { 1.0 } else { 0.9 }), color(1.0, 1.0, 1.0, 1.0)),
+            1 => (gfx::acento(if hover { 1.0 } else { 0.9 }), gfx::sobre_acento(1.0)),
             3 => (hex(0xE5484D, if hover { 1.0 } else { 0.9 }), color(1.0, 1.0, 1.0, 1.0)),
             2 => (ink(if hover { 0.16 } else { 0.10 }), hex(red, 1.0)),
             _ => (ink(if hover { 0.16 } else { 0.10 }), ink(1.0)),
@@ -845,6 +1032,10 @@ impl Dock {
                 }
                 self.glyph(rt, brush, glyph, r, 11.0 * s);
             }
+        }
+        if n == 0 {
+            let r = D2D_RECT_F { left: rc.left, top: row0, right: rc.right, bottom: row0 + ROW_H * s };
+            self.nota(rt, brush, r, row0 + 11.0 * s, "Aún no hay ninguna en este PC: añade la tuya");
         }
         // Añadir cuentas
         let by = row0 + n.max(1) as f32 * ROW_H * s + 8.0 * s;

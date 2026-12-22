@@ -62,6 +62,59 @@ pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
     )
 }
 
+/// Colores de acento que se pueden elegir, como los de macOS. El primero es el de siempre.
+pub const ACENTOS: [u32; 8] = [0x0A84FF, 0xA550F0, 0xFF375F, 0xFF453A, 0xFF9F0A, 0x28B463, 0x1FA8B8, 0x8E8E93];
+static ACENTO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(ACENTOS[0]);
+
+pub fn set_acento(rgb: u32) {
+    ACENTO.store(rgb, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn acento_rgb() -> u32 {
+    ACENTO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Color de acento: botones principales, lo elegido, el día de hoy…
+pub fn acento(a: f32) -> D2D1_COLOR_F {
+    hex(acento_rgb(), a)
+}
+
+/// El acento para líneas finas y textos: más claro sobre el cristal oscuro, más oscuro sobre el blanco.
+pub fn acento_fino(a: f32) -> D2D1_COLOR_F {
+    let (hacia, k) = if is_light() { (0x000000, 0.2) } else { (0xFFFFFF, 0.4) };
+    hex(mezcla(acento_rgb(), hacia, k), a)
+}
+
+/// Texto o dibujo encima del acento: blanco, salvo en los claros (el naranja).
+pub fn sobre_acento(a: f32) -> D2D1_COLOR_F {
+    if claro(acento_rgb()) { color(0.07, 0.07, 0.09, a) } else { color(1.0, 1.0, 1.0, a) }
+}
+
+/// Verde de los interruptores; con un acento que no sea el azul, el elegido (como en macOS).
+pub fn encendido() -> D2D1_COLOR_F {
+    if acento_rgb() == ACENTOS[0] { hex(0x34C759, 1.0) } else { acento(1.0) }
+}
+
+/// Los dos tonos (arriba y abajo) de una losa con el acento, como el botón de inicio.
+pub fn losa_acento() -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    let c = acento_rgb();
+    if c == ACENTOS[0] { (hex(0x4FC3FF, 1.0), hex(0x1257E0, 1.0)) } else { (hex(mezcla(c, 0xFFFFFF, 0.35), 1.0), hex(mezcla(c, 0x000000, 0.3), 1.0)) }
+}
+
+/// `a` con una parte `k` (0 a 1) de `b`.
+fn mezcla(a: u32, b: u32, k: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |rgb, d| {
+        let (x, y) = (((a >> d) & 0xFF) as f32, ((b >> d) & 0xFF) as f32);
+        rgb | (((x + (y - x) * k).round() as u32) << d)
+    })
+}
+
+/// ¿Se lee mejor con texto oscuro encima? (luminosidad percibida)
+fn claro(rgb: u32) -> bool {
+    let c = |d: u32| ((rgb >> d) & 0xFF) as f32 / 255.0;
+    0.299 * c(16) + 0.587 * c(8) + 0.114 * c(0) > 0.64
+}
+
 /// Verde < 50 %, amarillo anaranjado < 80 %, rojo a partir de ahí. En modo claro, tonos más
 /// oscuros para que se lean sobre el cristal blanco.
 pub fn level_color(pct: f32) -> D2D1_COLOR_F {
@@ -145,7 +198,16 @@ impl Text {
         Some(f)
     }
 
+    /// Texto de liquid-shell, en el idioma elegido.
     pub fn draw(&self, rt: &ID2D1RenderTarget, fmt: &IDWriteTextFormat, text: &str, rect: D2D_RECT_F, brush: &ID2D1SolidColorBrush) {
+        if crate::idioma::ingles() {
+            return self.draw_tal_cual(rt, fmt, &crate::idioma::traducir(text), rect, brush);
+        }
+        self.draw_tal_cual(rt, fmt, text, rect, brush);
+    }
+
+    /// Texto que no es nuestro (canciones, carpetas, lo que escribe el usuario): no se traduce.
+    pub fn draw_tal_cual(&self, rt: &ID2D1RenderTarget, fmt: &IDWriteTextFormat, text: &str, rect: D2D_RECT_F, brush: &ID2D1SolidColorBrush) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             rt.DrawText(&wide, fmt, &rect, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -154,6 +216,14 @@ impl Text {
 
     /// Tamaño que ocupa un texto (multilínea) con un ancho máximo.
     pub fn measure(&self, fmt: &IDWriteTextFormat, text: &str, max_w: f32) -> (f32, f32) {
+        if crate::idioma::ingles() {
+            return self.measure_tal_cual(fmt, &crate::idioma::traducir(text), max_w);
+        }
+        self.measure_tal_cual(fmt, text, max_w)
+    }
+
+    /// Lo que ocupa un texto dibujado con `draw_tal_cual`.
+    pub fn measure_tal_cual(&self, fmt: &IDWriteTextFormat, text: &str, max_w: f32) -> (f32, f32) {
         unsafe {
             let wide: Vec<u16> = text.encode_utf16().collect();
             let Ok(layout) = self.dw.CreateTextLayout(&wide, fmt, max_w, 10_000.0) else { return (0.0, 0.0) };
@@ -231,6 +301,25 @@ pub fn linear(rt: &ID2D1RenderTarget, a: Vector2, b: Vector2, stops: &[(f32, D2D
             &coll,
         )
         .ok()
+    }
+}
+
+/// Cristal casi invisible de los widgets transparentes: un reflejo arriba y un canto de luz fino.
+pub fn cristal_fino(rt: &ID2D1RenderTarget, w: f32, h: f32, radius: f32, s: f32) {
+    let rr = |inset: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: inset, top: inset, right: w - inset, bottom: h - inset },
+        radiusX: (radius - inset).max(0.0),
+        radiusY: (radius - inset).max(0.0),
+    };
+    let blanco = |a: f32| color(1.0, 1.0, 1.0, a);
+    let top = Vector2 { X: 0.0, Y: 0.0 };
+    unsafe {
+        if let Some(b) = linear(rt, top, Vector2 { X: 0.0, Y: h }, &[(0.0, blanco(0.16)), (0.5, blanco(0.05)), (1.0, blanco(0.08))]) {
+            rt.FillRoundedRectangle(&rr(0.0), &b);
+        }
+        if let Some(b) = linear(rt, top, Vector2 { X: w * 0.6, Y: h * 1.2 }, &[(0.0, blanco(0.70)), (0.35, blanco(0.22)), (0.7, blanco(0.14)), (1.0, blanco(0.40))]) {
+            rt.DrawRoundedRectangle(&rr(0.6 * s), &b, 1.2 * s, None);
+        }
     }
 }
 

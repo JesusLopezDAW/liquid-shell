@@ -287,7 +287,7 @@ fn draw(st: &mut State) {
             brush.SetColor(&ink(if hover { 1.0 } else { 0.82 }));
             let tr = D2D_RECT_F { left: cr.left + 12.0 * s, top: tb.bottom + 2.0 * s, right: cr.right - 36.0 * s, bottom: cr.bottom - 2.0 * s };
             if let Some(f) = st.text.line(12.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                st.text.draw(&rt, &f, &c.title, tr, &brush);
+                st.text.draw_tal_cual(&rt, &f, &c.title, tr, &brush);
             }
             // × en todas las tarjetas (discreta; roja al pasar por encima).
             let r = title_close(i, s);

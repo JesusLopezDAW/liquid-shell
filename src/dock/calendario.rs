@@ -117,6 +117,18 @@ fn distancia(dias: i32) -> String {
     }
 }
 
+/// Para el widget del reloj: el festivo que se acerca o, si no hay, el número de semana.
+pub(super) fn pie_de_hoy() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let hoy = dia_de(t.wYear as i32, t.wMonth as u32, t.wDay as u32);
+    match (0..=15).find_map(|d| festivo(hoy + d).map(|f| (d, f))) {
+        Some((0, f)) => f.to_string(),
+        Some((1, f)) => format!("{f}, mañana"),
+        Some((d, f)) => format!("{f}, en {d} días"),
+        None => format!("Semana {}", semana(hoy)),
+    }
+}
+
 impl Calendario {
     fn a_hoy(&mut self) {
         let t = unsafe { GetLocalTime() };
@@ -230,7 +242,9 @@ impl Dock {
 
             // Días de la semana y seis filas fijas: el panel no cambia de alto de un mes a otro.
             let y = top + CAB_H * s;
-            for (i, d) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
+            let iniciales = crate::idioma::INICIALES[usize::from(crate::idioma::ingles())];
+            for i in 0..7 {
+                let d = iniciales[(i + 1) % 7];
                 let x = l + i as f32 * CELDA.0 * s;
                 let rc = D2D_RECT_F { left: x, top: y, right: x + CELDA.0 * s, bottom: y + SEMANA_H * s };
                 self.label(&rt, &brush, d, rc, 11.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER, muted);
@@ -247,7 +261,7 @@ impl Dock {
                 resalte(self, Zona::Dia(n), rc, 0.0);
                 let redondo = D2D1_ELLIPSE { point: c, radiusX: 15.0 * s, radiusY: 15.0 * s };
                 if n == hoy {
-                    brush.SetColor(&hex(0x0A84FF, 1.0));
+                    brush.SetColor(&gfx::acento(1.0));
                     rt.FillEllipse(&redondo, &brush);
                 } else if n == elegido {
                     brush.SetColor(&ink(0.16));
@@ -256,7 +270,7 @@ impl Dock {
                 let fiesta = festivo(n).is_some();
                 let rojo = if gfx::is_light() { 0xD70015 } else { 0xFF6961 };
                 let mut tinta = if n == hoy {
-                    color(1.0, 1.0, 1.0, 1.0)
+                    gfx::sobre_acento(1.0)
                 } else if fiesta {
                     hex(rojo, 1.0)
                 } else {

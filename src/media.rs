@@ -210,11 +210,12 @@ impl Worker {
         }
     }
 
+    /// Los cambios llegan por avisos; cada medio minuto se repasa por si se escapó alguno.
     fn run(&mut self, rx: Receiver<Msg>) {
         self.hook_session();
         self.publish();
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
+            match rx.recv_timeout(Duration::from_secs(30)) {
                 Ok(Msg::Refresh) => {
                     // Agrupar ráfagas de eventos.
                     std::thread::sleep(Duration::from_millis(60));

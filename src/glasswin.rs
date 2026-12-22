@@ -12,7 +12,7 @@ use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, Compositor,
-    ContainerVisual,
+    ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Direct2D::{
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice, IDXGIDevice3};
@@ -52,12 +52,15 @@ fn anotar<T>(r: Result<T>) -> Result<T> {
 
 /// Dispositivo Direct3D: la tarjeta gráfica o, si no se puede (máquinas virtuales, controlador a
 /// medio instalar), el dibujo por software de Windows (WARP). Sin él el dock no arrancaría.
+///
+/// Sin hilos propios del controlador: los crea para repartir el trabajo de un juego, y aquí solo
+/// ocuparían memoria.
 fn crear_d3d() -> Result<ID3D11Device> {
     let mut fallo = None;
     for tipo in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
         let mut d3d: Option<ID3D11Device> = None;
         let r = unsafe {
-            D3D11CreateDevice(None, tipo, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None)
+            D3D11CreateDevice(None, tipo, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None)
         };
         match (r, d3d) {
             (Ok(()), Some(d)) => return Ok(d),
@@ -74,7 +77,7 @@ pub struct Comp {
     pub factory: ID2D1Factory1,
     gdev: CompositionGraphicsDevice,
     d3d: ID3D11Device,
-    _d2d_device: ID2D1Device,
+    d2d: ID2D1Device,
     _queue: DispatcherQueueController,
 }
 
@@ -94,7 +97,7 @@ impl Comp {
             let d2d_device = factory.CreateDevice(&dxgi)?;
             let interop: ICompositorInterop = compositor.cast()?;
             let gdev = interop.CreateGraphicsDevice(&d2d_device)?;
-            Ok(Self { compositor, factory, gdev, d3d, _d2d_device: d2d_device, _queue: queue })
+            Ok(Self { compositor, factory, gdev, d3d, d2d: d2d_device, _queue: queue })
         }
     }
 
@@ -104,12 +107,16 @@ impl Comp {
         GPU_PERDIDA.get() || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
     }
 
-    /// El controlador gráfico guarda para reutilizar la memoria de lo último que se dibujó: se le
-    /// pide que la suelte. Solo al cerrar un panel; lo que haga falta se vuelve a crear solo.
+    /// El controlador gráfico y los montones de Windows guardan para reutilizar la memoria de lo
+    /// último que se hizo: se les pide que la suelten. Solo al cerrar un panel.
+    ///
+    /// Sin `ID2D1Device::ClearResources`: con una AMD cada llamada dejaba unos 2 MB ocupados que no
+    /// volvían nunca (medido el 22 de diciembre: 115 MB tras 30 paneles, y 66 sin ella).
     pub fn soltar_memoria(&self) {
         if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
             unsafe { d.Trim() };
         }
+        crate::sysinfo::soltar_montones();
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen
@@ -121,7 +128,7 @@ impl Comp {
             let d2d_device = self.factory.CreateDevice(&dxgi)?;
             self.gdev.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&d2d_device)?;
             self.d3d = d3d;
-            self._d2d_device = d2d_device;
+            self.d2d = d2d_device;
         }
         GPU_PERDIDA.set(false);
         Ok(())
@@ -136,6 +143,7 @@ pub struct GlassWindow {
     surface_interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     veil: CompositionColorBrush,
+    desenfoque: SpriteVisual,
     /// Velo del modo oscuro; el del claro se deriva de él (misma opacidad, algo más densa).
     dark_tint: Color,
 }
@@ -193,7 +201,7 @@ impl GlassWindow {
             children.InsertAtTop(&content)?;
 
             let surface_interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0), veil: veil_brush, dark_tint: tint })
+            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0), veil: veil_brush, desenfoque: backdrop, dark_tint: tint })
         }
     }
 
@@ -201,6 +209,17 @@ impl GlassWindow {
     pub fn apply_theme(&self) {
         let c = if crate::gfx::is_light() { light_tint(self.dark_tint) } else { self.dark_tint };
         let _ = self.veil.SetColor(c);
+    }
+
+    /// Velo a medida, con el desenfoque de detrás o sin él (`None`: el del tema, desenfocado).
+    pub fn velo(&self, velo: Option<(Color, bool)>) {
+        let _ = self.desenfoque.SetIsVisible(velo.is_none_or(|v| v.1));
+        match velo {
+            Some((c, _)) => {
+                let _ = self.veil.SetColor(c);
+            }
+            None => self.apply_theme(),
+        }
     }
 
     /// Ajusta superficie y recorte al tamaño de la ventana.

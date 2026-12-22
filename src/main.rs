@@ -22,7 +22,9 @@ mod cuenta;
 mod cuentas;
 mod cursor;
 mod medidor;
+mod fondo;
 mod icons;
+mod idioma;
 mod jumplist;
 mod linea;
 mod media;
@@ -31,6 +33,7 @@ mod panel;
 mod preview;
 mod sysinfo;
 mod taskbar;
+mod tecla_win;
 mod tooltip;
 mod tray;
 mod usage;
@@ -166,6 +169,7 @@ fn no_perder(msg: u32) -> bool {
             | panel::WM_PANEL_TECLA
             | dock::WM_INICIO
             | dock::WM_ISLAND
+            | dock::WM_WIDGET
             | menu::WM_MENU_CMD
             | WM_EVENTO
             | WM_OPEN_SETTINGS
@@ -174,6 +178,7 @@ fn no_perder(msg: u32) -> bool {
             | WM_DPICHANGED
             | WM_SETTINGCHANGE
             | WM_LBUTTONUP
+            | WM_MBUTTONUP
             | WM_RBUTTONUP
             | 0x02A3 // WM_MOUSELEAVE
     )
@@ -258,6 +263,10 @@ fn evento(event: u32, hwnd: HWND) {
                     d.window_changed(hwnd, true);
                 }
                 d.update_overlap_todas();
+                if event == EV_FOREGROUND {
+                    d.widgets_debajo();
+                    d.widgets_al_dia(false);
+                }
             });
         }
         EV_LOCATIONCHANGE => {
@@ -380,6 +389,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 });
                 LRESULT(0)
             }
+            dock::WM_WIDGET => {
+                with_dock(|d| d.widget_aviso(wp.0, HWND(lp.0 as _)));
+                LRESULT(0)
+            }
             dock::WM_ISLAND => {
                 if wp.0 == 0x031D {
                     // WM_CLIPBOARDUPDATE: lo escucha la isla principal y se reparte.
@@ -424,6 +437,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_LBUTTONUP => {
                 with_dock_en(hwnd, |d| d.mouse_up(lo(lp)));
+                LRESULT(0)
+            }
+            WM_MBUTTONUP => {
+                with_dock_en(hwnd, |d| d.mouse_medio(lo(lp)));
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                with_dock_en(hwnd, |d| d.rueda(((wp.0 >> 16) & 0xFFFF) as i16 as i32));
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
@@ -500,7 +521,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_HOTKEY => {
-                with_dock(|d| d.atajo_inicio());
+                with_dock(|d| d.atajo(wp.0 as i32));
                 LRESULT(0)
             }
             WM_OPEN_SETTINGS => {
@@ -523,6 +544,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     // solo se recoloca si de verdad cambiaron las pantallas.
                     if msg != WM_SETTINGCHANGE || d.pantallas_cambiaron() {
                         d.rehacer_pantallas();
+                        d.widgets_colocar();
+                        d.widgets_mirar_fondo();
+                    }
+                    if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                        d.widgets_mirar_fondo();
                     }
                     d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
                 });
@@ -690,6 +716,7 @@ fn main() -> windows::core::Result<()> {
             // Un dock y una isla más por cada pantalla (según Configuración › Pantallas).
             d.rehacer_pantallas();
             d.registrar_atajo();
+            d.widgets_aplicar();
         });
 
         if !KEEP_TASKBAR {

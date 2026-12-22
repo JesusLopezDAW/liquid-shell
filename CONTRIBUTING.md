@@ -39,6 +39,11 @@ Consejos:
 | `src/dock/inicio.rs`, `src/campo.rs` | Menú de inicio propio y su cuadro de texto |
 | `src/cascada.rs` | Carpetas en cascada al arrastrar un archivo |
 | `src/escritorios.rs` | Escritorios virtuales |
+| `src/tecla_win.rs` | La tecla Windows abre nuestro menú de inicio; Win + 1 a 9, las apps del dock |
+| `src/dock/widgets.rs` | Widgets del escritorio |
+| `src/fondo.rs` | Lo claro que es el fondo de escritorio en cada sitio, para los widgets |
+| `src/dock/buscador.rs` | Páginas de Configuración y unidades del buscador |
+| `src/idioma.rs` | Textos en inglés: una frase nueva en la interfaz lleva aquí su traducción |
 | `src/tray.rs` | Bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía a explorer) |
 | `src/media.rs`, `src/audio.rs`, `src/control.rs` | Música, sonido y centro de control |
 | `src/glasswin.rs`, `src/gfx.rs` | Cristal (Windows.UI.Composition) y dibujo (Direct2D) |

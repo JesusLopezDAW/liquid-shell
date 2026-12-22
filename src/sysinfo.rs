@@ -75,3 +75,12 @@ pub fn clock() -> Clock {
         dow: t.wDayOfWeek % 7,
     }
 }
+
+/// Pide a Windows que devuelva la memoria libre que guardan los montones del programa (la de lo ya
+/// borrado). Para después de un trabajo grande: el resto del tiempo esa reserva ahorra tiempo.
+pub fn soltar_montones() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION: versión 1, sin opciones.
+    let todos = [1u32, 0];
+    let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&todos as *const _ as _), size_of_val(&todos)) };
+}

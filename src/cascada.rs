@@ -598,7 +598,7 @@ impl Estado {
         let mut ancho = ANCHO.0;
         if let Some(f) = self.text.line(13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
             for x in &filas {
-                ancho = ancho.max(self.text.measure(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 40.0 + ACCION + 28.0);
+                ancho = ancho.max(self.text.measure_tal_cual(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 40.0 + ACCION + 28.0);
             }
         }
         let w = (ancho.min(ANCHO.1) * s).round() as i32;
@@ -656,22 +656,21 @@ impl Estado {
             let fuerte = self.text.line(13.0 * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING);
             let pequeno = self.text.line(11.0 * s, 600, DWRITE_TEXT_ALIGNMENT_TRAILING);
             let simbolo = self.text.icons(10.0 * s);
-            let azul = gfx::hex(if gfx::is_light() { 0x0066D6 } else { 0x7CC4FF }, 1.0);
             let arriba = if v.desborda() { FLECHA } else { PAD } * s;
             for (k, f) in v.filas.iter().enumerate().skip(v.primera).take(v.caben) {
                 let y = arriba + (k - v.primera) as f32 * FILA * s;
                 let r = D2D_RECT_F { left: PAD * s, top: y + s, right: pw - PAD * s, bottom: y + (FILA - 1.0) * s };
                 let destino = v.encima == Some(k);
                 let camino = v.abierta == Some(k);
-                // Donde caería el archivo, cristal azul con su borde; en gris, el camino recorrido.
+                // Donde caería el archivo, cristal del color de acento con su borde; en gris, el camino recorrido.
                 let cae = destino && !self.accion.is_empty();
                 let radio = (RADIO - PAD) * s;
                 if destino || camino {
-                    brush.SetColor(&if cae { gfx::hex(0x0A84FF, 0.32) } else { ink(0.12) });
+                    brush.SetColor(&if cae { gfx::acento(0.32) } else { ink(0.12) });
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radio, radiusY: radio }, &brush);
                 }
                 if cae {
-                    brush.SetColor(&gfx::hex(0x4DA8FF, 0.75));
+                    brush.SetColor(&gfx::acento_fino(0.75));
                     let m = 0.5 * s;
                     let borde = D2D_RECT_F { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
                     rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: borde, radiusX: radio - m, radiusY: radio - m }, &brush, s, None);
@@ -687,11 +686,11 @@ impl Estado {
                 brush.SetColor(&ink(fuerza));
                 if let Some(t) = if destino || camino { &fuerte } else { &texto } {
                     let fin = 28.0 + if cae { ACCION } else { 0.0 };
-                    self.text.draw(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 40.0 * s, right: r.right - fin * s, ..r }, &brush);
+                    self.text.draw_tal_cual(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 40.0 * s, right: r.right - fin * s, ..r }, &brush);
                 }
                 if let (true, Some(t)) = (cae, &pequeno) {
                     let fin = if f.hijos { 28.0 } else { 12.0 };
-                    brush.SetColor(&azul);
+                    brush.SetColor(&gfx::acento_fino(1.0));
                     self.text.draw(&rt, t, self.accion, D2D_RECT_F { left: r.right - (fin + ACCION) * s, right: r.right - fin * s, ..r }, &brush);
                 }
                 if let (true, Some(t)) = (f.hijos, &simbolo) {
@@ -1015,6 +1014,8 @@ pub fn ayudante(inicio: POINT) -> windows::core::Result<()> {
             crate::config::Tema::Oscuro => false,
             crate::config::Tema::Auto => crate::config::windows_light(),
         });
+        gfx::set_acento(gfx::ACENTOS[cfg.acento]);
+        crate::idioma::elegir(crate::config::IDIOMAS[cfg.idioma]);
         crate::glasswin::animar(cfg.animaciones);
 
         let hinst = GetModuleHandleW(None)?;

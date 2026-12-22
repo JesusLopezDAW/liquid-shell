@@ -12,7 +12,7 @@
 //! del programa no cambia.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -214,17 +214,18 @@ pub(crate) fn https(method: &str, host: &str, path: &str, headers: &str, body: O
 // Transcripciones de Claude Code
 // ---------------------------------------------------------------------------------------------
 
-/// Un mensaje con su gasto. Hay decenas de miles en una semana, así que ocupa lo mínimo: el
-/// identificador es un resumen y los nombres se comparten.
+/// Un mensaje con su gasto. Hay decenas de miles en una semana, así que ocupa lo mínimo (32 bytes):
+/// el identificador es un resumen (0 = no tiene) y los nombres, su número en `Nombres`.
 #[derive(Clone)]
 struct Rec {
-    key: Option<u64>,
-    ts: i64,
-    model: Arc<str>,
-    project: Arc<str>,
-    inp: u64,
-    out: u64,
-    cache: u64,
+    key: u64,
+    /// Segundos Unix.
+    ts: u32,
+    inp: u32,
+    out: u32,
+    cache: u32,
+    model: u16,
+    project: u16,
 }
 
 #[derive(Default)]
@@ -236,27 +237,35 @@ struct FileCache {
 /// Nombres de modelos y proyectos ya vistos, para no repetir cada uno miles de veces en memoria.
 #[derive(Default)]
 struct Nombres {
-    textos: HashSet<Arc<str>>,
+    numeros: HashMap<Arc<str>, u16>,
+    textos: Vec<Arc<str>>,
     /// Carpeta de transcripciones → (carpeta de trabajo → proyecto).
-    proyectos: HashMap<String, HashMap<String, Arc<str>>>,
+    proyectos: HashMap<String, HashMap<String, u16>>,
 }
 
 impl Nombres {
-    fn texto(&mut self, t: &str) -> Arc<str> {
-        if let Some(a) = self.textos.get(t) {
-            return a.clone();
+    fn numero(&mut self, t: &str) -> u16 {
+        if let Some(n) = self.numeros.get(t) {
+            return *n;
         }
+        // Más de 65 000 nombres distintos no los hay: los que sobraran irían con el último.
+        let Ok(n) = u16::try_from(self.textos.len()) else { return u16::MAX };
         let a: Arc<str> = t.into();
-        self.textos.insert(a.clone());
-        a
+        self.textos.push(a.clone());
+        self.numeros.insert(a, n);
+        n
     }
 
-    fn proyecto(&mut self, cwd: &str, folder: &str) -> Arc<str> {
+    fn texto(&self, n: u16) -> &str {
+        self.textos.get(n as usize).map_or("?", |t| t)
+    }
+
+    fn proyecto(&mut self, cwd: &str, folder: &str) -> u16 {
         if let Some(p) = self.proyectos.get(folder).and_then(|m| m.get(cwd)) {
-            return p.clone();
+            return *p;
         }
-        let p = self.texto(&project_name(cwd, folder));
-        self.proyectos.entry(folder.to_string()).or_default().insert(cwd.to_string(), p.clone());
+        let p = self.numero(&project_name(cwd, folder));
+        self.proyectos.entry(folder.to_string()).or_default().insert(cwd.to_string(), p);
         p
     }
 }
@@ -290,18 +299,18 @@ fn parse_line(line: &str, folder: &str, nombres: &mut Nombres) -> Option<Rec> {
     let msg = o.get("message")?;
     let u = msg.get("usage")?;
     let ts = parse_iso(o.get("timestamp")?.as_str()?)?;
-    let num = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+    let num = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0).min(u32::MAX as u64) as u32;
     let id = msg.get("id").and_then(|x| x.as_str());
     let rq = o.get("requestId").and_then(|x| x.as_str());
-    let key = if id.is_none() && rq.is_none() { None } else { Some(resumen(id.unwrap_or(""), rq.unwrap_or(""))) };
+    let key = if id.is_none() && rq.is_none() { 0 } else { resumen(id.unwrap_or(""), rq.unwrap_or("")).max(1) };
     Some(Rec {
         key,
-        ts,
-        model: nombres.texto(msg.get("model").and_then(|x| x.as_str()).unwrap_or("?")),
+        ts: u32::try_from(ts).ok()?,
+        model: nombres.numero(msg.get("model").and_then(|x| x.as_str()).unwrap_or("?").trim_start_matches("claude-")),
         project: nombres.proyecto(o.get("cwd").and_then(|x| x.as_str()).unwrap_or(""), folder),
         inp: num("input_tokens"),
         out: num("output_tokens"),
-        cache: num("cache_creation_input_tokens") + num("cache_read_input_tokens"),
+        cache: num("cache_creation_input_tokens").saturating_add(num("cache_read_input_tokens")),
     })
 }
 
@@ -337,6 +346,8 @@ pub struct Collector {
     cache: PathBuf,
     files: HashMap<PathBuf, FileCache>,
     nombres: Nombres,
+    /// Últimas cuentas hechas y para qué día, semana y tramo: sin nada nuevo escrito, valen las mismas.
+    hechas: Option<((i64, i64, i64), Value)>,
     limits: Option<Value>,
     limits_at: Option<Instant>,
     limits_wait: u64,
@@ -367,7 +378,7 @@ impl Collector {
     pub fn for_dir(dir: PathBuf, cache_name: &str) -> Self {
         let cache = config_dir().join(cache_name);
         let good = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok());
-        Self { dir, cache, files: HashMap::new(), nombres: Nombres::default(), limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
+        Self { dir, cache, files: HashMap::new(), nombres: Nombres::default(), hechas: None, limits: None, limits_at: None, limits_wait: LIMITS_EVERY, good, refresh_fail: None }
     }
 
     fn creds_path(&self) -> PathBuf {
@@ -384,14 +395,18 @@ impl Collector {
 
     // --- Transcripciones ---------------------------------------------------------------------
 
-    fn refresh_files(&mut self) {
+    /// Lee lo que se haya escrito desde la última vez. Devuelve si ha cambiado algo.
+    fn refresh_files(&mut self) -> bool {
         let root = self.dir.join("projects");
         let cutoff = SystemTime::now() - Duration::from_secs(8 * 86_400);
         let viejo = now() - 9 * 86_400;
         let mut found = Vec::new();
         walk_jsonl(&root, cutoff, &mut found);
         let alive: HashSet<PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
+        let antes = self.files.len();
         self.files.retain(|p, _| alive.contains(p));
+        let mut cambio = self.files.len() != antes;
+        let mut linea = Vec::new();
         for (path, len) in found {
             let folder = path
                 .strip_prefix(&root)
@@ -401,7 +416,7 @@ impl Collector {
                 .unwrap_or_default();
             let fc = self.files.entry(path.clone()).or_default();
             // Lo de hace más de 8 días ya no sale en ningún sitio.
-            fc.recs.retain(|r| r.ts >= viejo);
+            fc.recs.retain(|r| r.ts as i64 >= viejo);
             if len < fc.offset {
                 *fc = FileCache::default(); // el archivo se rehízo
             }
@@ -412,24 +427,27 @@ impl Collector {
             if f.seek(SeekFrom::Start(fc.offset)).is_err() {
                 continue;
             }
-            let mut buf = Vec::with_capacity((len - fc.offset) as usize);
-            if f.read_to_end(&mut buf).is_err() {
-                continue;
-            }
-            // Solo líneas completas: la última puede estar a medio escribir.
-            let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else { continue };
-            let text = String::from_utf8_lossy(&buf[..=last_nl]);
-            for line in text.lines() {
-                if let Some(r) = parse_line(line, &folder, &mut self.nombres) {
+            cambio = true;
+            // Línea a línea: hay transcripciones de cientos de MB y leerlas enteras llenaba la memoria.
+            let mut f = BufReader::with_capacity(64 * 1024, f);
+            loop {
+                linea.clear();
+                // La última línea puede estar a medio escribir: se deja para la próxima vez.
+                match f.read_until(b'\n', &mut linea) {
+                    Ok(n) if n > 0 && linea.ends_with(b"\n") => fc.offset += n as u64,
+                    _ => break,
+                }
+                if let Some(r) = parse_line(&String::from_utf8_lossy(&linea), &folder, &mut self.nombres) {
                     fc.recs.push(r);
                 }
             }
-            fc.offset += last_nl as u64 + 1;
+            fc.recs.shrink_to_fit();
         }
+        cambio
     }
 
     fn scan(&mut self, lim: &Value) -> Value {
-        self.refresh_files();
+        let cambio = self.refresh_files();
         let t_now = now();
         let today0 = local_midnight(t_now);
         // Últimos 7 días naturales.
@@ -446,58 +464,65 @@ impl Collector {
             .map(|end| end - 7 * 86_400)
             .filter(|s| *s <= t_now)
             .unwrap_or(week0);
+        let para = (today0, wstart, (t_now - wstart).div_euclid(86_400));
+        if let Some((_, v)) = self.hechas.as_ref().filter(|(p, _)| !cambio && *p == para) {
+            let mut v = v.clone();
+            v["updated"] = json!(hm(t_now));
+            return v;
+        }
 
         #[derive(Default)]
         struct Agg {
             t: u64,
             msgs: u64,
-            models: HashMap<String, u64>,
-            projects: HashMap<String, u64>,
+            models: HashMap<u16, u64>,
+            projects: HashMap<u16, u64>,
         }
         impl Agg {
             fn add(&mut self, r: &Rec) {
-                let n = r.inp + r.out;
+                let n = r.inp as u64 + r.out as u64;
                 self.t += n;
                 self.msgs += 1;
-                *self.models.entry(r.model.trim_start_matches("claude-").to_string()).or_default() += n;
-                *self.projects.entry(r.project.to_string()).or_default() += n;
+                *self.models.entry(r.model).or_default() += n;
+                *self.projects.entry(r.project).or_default() += n;
             }
         }
-        fn top(m: &HashMap<String, u64>, n: usize) -> Value {
-            let mut v: Vec<(&String, &u64)> = m.iter().collect();
+        let nombres = &self.nombres;
+        let top = |m: &HashMap<u16, u64>, n: usize| {
+            let mut v: Vec<(&u16, &u64)> = m.iter().collect();
             v.sort_by(|a, b| b.1.cmp(a.1));
-            Value::Array(v.into_iter().take(n).map(|(k, x)| json!([k, x])).collect())
-        }
+            Value::Array(v.into_iter().take(n).map(|(k, x)| json!([nombres.texto(*k), x])).collect())
+        };
 
         let mut seen: HashSet<u64> = HashSet::new();
         let mut plan: Vec<Agg> = (0..7).map(|_| Agg::default()).collect();
         let mut days: Vec<Agg> = (0..7).map(|_| Agg::default()).collect();
         let (mut ti, mut to, mut tc, mut tm) = (0u64, 0u64, 0u64, 0u64);
         let (mut wi, mut wo, mut wc, mut wm) = (0u64, 0u64, 0u64, 0u64);
-        let mut models_today: HashMap<String, u64> = HashMap::new();
+        let mut models_today: HashMap<u16, u64> = HashMap::new();
         let mut sessions_today = 0usize;
         for fc in self.files.values() {
             let mut used_today = false;
             for r in &fc.recs {
-                if r.key.is_some_and(|k| !seen.insert(k)) {
+                if r.key != 0 && !seen.insert(r.key) {
                     continue;
                 }
-                let bi = (r.ts - wstart).div_euclid(86_400);
+                let bi = (r.ts as i64 - wstart).div_euclid(86_400);
                 if (0..7).contains(&bi) {
                     plan[bi as usize].add(r);
                 }
-                let Some(di) = dia_de(&inicios, r.ts) else { continue };
+                let Some(di) = dia_de(&inicios, r.ts as i64) else { continue };
                 days[di].add(r);
-                wi += r.inp;
-                wo += r.out;
-                wc += r.cache;
+                wi += r.inp as u64;
+                wo += r.out as u64;
+                wc += r.cache as u64;
                 wm += 1;
                 if di == 6 {
-                    ti += r.inp;
-                    to += r.out;
-                    tc += r.cache;
+                    ti += r.inp as u64;
+                    to += r.out as u64;
+                    tc += r.cache as u64;
                     tm += 1;
-                    *models_today.entry(r.model.to_string()).or_default() += r.inp + r.out;
+                    *models_today.entry(r.model).or_default() += r.inp as u64 + r.out as u64;
                     used_today = true;
                 }
             }
@@ -516,10 +541,10 @@ impl Collector {
                 total.t += b.t;
                 total.msgs += b.msgs;
                 for (k, v) in &b.models {
-                    *total.models.entry(k.clone()).or_default() += v;
+                    *total.models.entry(*k).or_default() += v;
                 }
                 for (k, v) in &b.projects {
-                    *total.projects.entry(k.clone()).or_default() += v;
+                    *total.projects.entry(*k).or_default() += v;
                 }
                 json!({
                     "d": date_key(st),
@@ -536,7 +561,7 @@ impl Collector {
             .zip(&day_keys)
             .map(|(b, k)| json!({ "d": k, "t": b.t, "msgs": b.msgs, "models": top(&b.models, 4), "projects": top(&b.projects, 5) }))
             .collect();
-        json!({
+        let v = json!({
             "planWeek": {
                 "days": plan_days,
                 "total": { "t": total.t, "msgs": total.msgs, "models": top(&total.models, 4), "projects": top(&total.projects, 5) },
@@ -547,7 +572,9 @@ impl Collector {
             "sessionsToday": sessions_today,
             "days": days_v,
             "models": top(&models_today, 4),
-        })
+        });
+        self.hechas = Some((para, v.clone()));
+        v
     }
 
     // --- Límites -----------------------------------------------------------------------------
@@ -881,7 +908,12 @@ mod tests {
         let l = r#"{"cwd":"","timestamp":"1970-01-01T00:01:00Z","requestId":"r","message":{"id":"m","model":"claude-x","usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":5}}}"#;
         let r = parse_line(l, "a-tienda", &mut n).unwrap();
         assert_eq!((r.ts, r.inp, r.out, r.cache), (60, 3, 4, 5));
-        assert_eq!(&*r.project, "tienda");
+        assert_eq!(n.texto(r.project), "tienda");
+        // El «claude-» sobra en los modelos, pero no en un proyecto que se llame así.
+        assert_eq!(n.texto(r.model), "x");
+        let de_claude = n.proyecto("/a/claude-web", "-a-claude-web");
+        assert_eq!(n.texto(de_claude), "claude-web");
+        assert_eq!(size_of::<Rec>(), 32);
         assert_eq!(parse_line(l, "a-tienda", &mut n).unwrap().key, r.key);
         assert!(parse_line("{\"usage\"", "a", &mut n).is_none());
     }

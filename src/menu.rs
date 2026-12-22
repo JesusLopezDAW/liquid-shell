@@ -6,11 +6,11 @@
 use std::cell::RefCell;
 
 use windows::UI::Color;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1RenderTarget};
 use windows::Win32::Graphics::DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT};
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
@@ -266,7 +266,7 @@ fn draw(st: &mut State) {
                     texto(&mut st.text, label, D2D_RECT_F { left: row.left + x * s, right: row.right - fin * s, ..row }, 13.0, 500, c);
                     if *check {
                         // La ventana que tienes delante.
-                        brush.SetColor(&gfx::hex(if gfx::is_light() { 0x0A84FF } else { 0x4FC3FF }, 1.0));
+                        brush.SetColor(&gfx::acento_fino(1.0));
                         let c = windows_numerics::Vector2 { X: row.right - 14.0 * s, Y: (row.top + row.bottom) / 2.0 };
                         rt.FillEllipse(&windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE { point: c, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                     }
@@ -435,12 +435,16 @@ pub fn show(entries: Vec<Entry>, cx: i32, bottom: i32, scale: f32, mon_left: i32
         let w = (ancho * scale).round() as i32;
         let h = (st.sitio.alto * scale).round() as i32;
         let x = crate::gfx::acotar(cx - w / 2, mon_left + 8, mon_right - w - 8);
+        // Se abre hacia arriba, salvo que no quepa (un widget en lo alto de la pantalla).
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: cx, y: bottom }, MONITOR_DEFAULTTONEAREST), &mut mi) };
+        let y = if bottom - h < mi.rcMonitor.top { bottom.min(mi.rcMonitor.bottom - h) } else { bottom - h };
         let _ = st.glass.resize(w, h, RADIUS * scale);
         st.tracking = false;
         draw(st);
         st.glass.aparecer();
         unsafe {
-            let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, bottom - h, w, h, SWP_SHOWWINDOW);
+            let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
             let _ = SetForegroundWindow(st.hwnd);
         }
     });

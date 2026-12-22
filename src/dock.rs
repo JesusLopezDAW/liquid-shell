@@ -9,9 +9,11 @@
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
 
 mod ajustes;
+mod buscador;
 mod calendario;
 mod inicio;
 mod island;
+mod widgets;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -64,8 +66,13 @@ pub const TIMER_OVERLAP: usize = 12;
 pub const TIMER_CASCADA: usize = 14;
 /// Atajo de teclado del menú de inicio (`WM_HOTKEY`).
 const ATAJO_INICIO: i32 = 1;
+/// La tecla Windows sola (ver `tecla_win`).
+const ATAJO_WIN: i32 = 2;
+/// Win + 1; hasta Win + 9 van seguidos.
+const ATAJO_APP: i32 = 11;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
+pub use widgets::WM_WIDGET;
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
 // Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
@@ -119,6 +126,10 @@ enum PanelKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)]
 enum Hit {
+    /// Color de acento (Configuración › Apariencia).
+    Acento(usize),
+    /// Los widgets del escritorio, a su columna.
+    OrdenarWidgets,
     MediaPrev,
     MediaPlay,
     MediaNext,
@@ -300,6 +311,8 @@ pub struct Dock {
     /// Cambia cada vez que se rehacen los elementos; cada pantalla recoloca su dock al verlo.
     items_gen: u64,
     gen_visto: u64,
+    /// Giro de la rueda sobre el dock que aún no llega a un paso.
+    giro: i32,
     /// Algo común cambió (datos, tema, orden): repintar también las demás pantallas.
     repintar: bool,
     /// Pantallas conectadas (para la Configuración).
@@ -313,6 +326,8 @@ pub struct Dock {
     /// Última comprobación completa y si el ratón andaba junto a un borde (ver `vigilar_borde`).
     overlap_at: Instant,
     borde_cerca: bool,
+    /// Dónde estaba el ratón y desde cuándo (ver `cada_borde`).
+    raton_en: (POINT, Instant),
     /// Última vez que el ratón estuvo en el dock o en el borde que lo saca (ver `GRACIA`).
     raton_visto: Option<Instant>,
     /// Hay un juego (o vídeo) a pantalla completa: todas las ventanas de liquid-shell se ocultan
@@ -323,6 +338,7 @@ pub struct Dock {
     arrastre_app: Option<(String, Instant, bool)>,
     /// Alt+Espacio está pedido, pero ya lo tiene otro programa.
     atajo_ocupado: bool,
+    win_ocupada: bool,
     /// Volver a mirar el aviso de versión nueva al salir de un juego.
     repetir_aviso: bool,
     pub own_pid: u32,
@@ -334,6 +350,13 @@ pub struct Dock {
     text: Text,
     stroke: Option<ID2D1StrokeStyle>,
     comp: Comp,
+    /// Widgets del escritorio (vacío si están apagados).
+    widgets: Vec<widgets::Widget>,
+    /// Lo guardado de cada uno (`widgets.txt`) y el del último clic derecho.
+    wid_guardado: widgets::Guardados,
+    wid_menu: usize,
+    /// Apartado abierto de la Configuración.
+    aj_pagina: usize,
     glass: GlassWindow,
     bitmaps: HashMap<String, Option<ID2D1Bitmap>>,
     tip: Tooltip,
@@ -359,6 +382,8 @@ pub struct Dock {
     // Datos de los widgets
     cpu: Cpu,
     cpu_pct: f32,
+    /// CPU y RAM que se ven dibujadas.
+    anillos: (f32, f32),
     ram: Ram,
     clock: Clock,
     claude_shared: ClaudeShared,
@@ -450,6 +475,8 @@ impl Dock {
             crate::config::Tema::Claro => true,
             crate::config::Tema::Auto => crate::config::windows_light(),
         });
+        gfx::set_acento(gfx::ACENTOS[cfg.acento]);
+        crate::idioma::elegir(crate::config::IDIOMAS[cfg.idioma]);
         crate::claude::set_enabled(cfg.claude);
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
@@ -482,12 +509,14 @@ impl Dock {
             items_gen: 0,
             gen_visto: 0,
             repintar: false,
+            giro: 0,
             n_monitores: 1,
             fs_visto: None,
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
             overlap_pendiente: false,
             modo_juego: false,
             atajo_ocupado: false,
+            win_ocupada: false,
             arrastre_app: None,
             repetir_aviso: false,
             own_pid,
@@ -500,6 +529,10 @@ impl Dock {
             stroke,
             comp,
             glass,
+            widgets: Vec::new(),
+            wid_guardado: widgets::cargar(),
+            wid_menu: 0,
+            aj_pagina: 0,
             bitmaps: HashMap::new(),
             tip,
             panel,
@@ -507,6 +540,7 @@ impl Dock {
             menu_target: None,
             overlap_at: Instant::now(),
             borde_cerca: false,
+            raton_en: (POINT::default(), Instant::now()),
             raton_visto: None,
             ini: Default::default(),
             menu_windows: Vec::new(),
@@ -524,6 +558,7 @@ impl Dock {
             win_size: (0, 0),
             cpu,
             cpu_pct: 0.0,
+            anillos: (0.0, 0.0),
             ram: sysinfo::ram(),
             clock: sysinfo::clock(),
             claude_shared,
@@ -713,8 +748,9 @@ impl Dock {
 
     pub fn media_updated_todas(&mut self) {
         self.usar_panel();
-        self.media_updated();
-        self.en_otras(|d| d.island_data_changed());
+        if self.media_updated() {
+            self.en_otras(|d| d.island_data_changed());
+        }
     }
 
     pub fn activity_changed_todas(&mut self) {
@@ -818,19 +854,42 @@ impl Dock {
         !iguales
     }
 
-    /// Pide a Windows el atajo Alt+Espacio (o lo suelta: apagado, o para un juego que lo use).
+    /// Pide a Windows los atajos del menú de inicio, Alt+Espacio y la tecla Windows (o los suelta:
+    /// apagados, o con un juego delante).
     pub fn registrar_atajo(&mut self) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_SPACE};
         let h = Some(self.main_hwnd);
         unsafe {
             let _ = UnregisterHotKey(h, ATAJO_INICIO);
             let quiere = self.cfg.atajo && self.cfg.inicio_propio && !self.modo_juego;
             self.atajo_ocupado = quiere && RegisterHotKey(h, ATAJO_INICIO, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err();
+            let _ = UnregisterHotKey(h, ATAJO_WIN);
+            let quiere = self.cfg.tecla_win && self.cfg.inicio && self.cfg.inicio_propio && !self.modo_juego;
+            self.win_ocupada = quiere && RegisterHotKey(h, ATAJO_WIN, MOD_WIN | MOD_NOREPEAT, crate::tecla_win::TECLA.0 as u32).is_err();
+            let mut numeros = quiere;
+            for (id, vk) in (ATAJO_APP..).zip(crate::tecla_win::NUMEROS) {
+                let _ = UnregisterHotKey(h, id);
+                numeros = numeros && RegisterHotKey(h, id, MOD_WIN | MOD_NOREPEAT, vk as u32).is_ok();
+            }
+            crate::tecla_win::poner(quiere && !self.win_ocupada, numeros);
         }
     }
 
-    /// Alt+Espacio: menú de inicio en la pantalla donde está el ratón (si tiene dock).
-    pub fn atajo_inicio(&mut self) {
+    /// Ha llegado uno de los atajos de `registrar_atajo`.
+    pub fn atajo(&mut self, id: i32) {
+        if id < ATAJO_APP {
+            return self.atajo_inicio();
+        }
+        // Win + número: abre, trae o minimiza esa app, como en la barra de Windows.
+        let n = (id - ATAJO_APP) as usize;
+        if let Some(i) = self.items.iter().enumerate().filter(|(_, it)| it.kind == Kind::App).map(|(i, _)| i).nth(n) {
+            self.usar(0);
+            self.activate(i);
+        }
+    }
+
+    /// Alt+Espacio o la tecla Windows: menú de inicio en la pantalla donde está el ratón (si tiene dock).
+    fn atajo_inicio(&mut self) {
         if !self.panel.visible() {
             let mut p = POINT::default();
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
@@ -993,6 +1052,7 @@ impl Dock {
             d.invalidate();
             d.island_draw();
         });
+        self.widgets_repintar();
         if self.panel.visible() {
             self.draw_panel();
         }
@@ -1001,11 +1061,11 @@ impl Dock {
     /// Cada 2 s (o lo elegido en Configuración): CPU, RAM y reloj. Solo redibuja si algo
     /// visible cambia. Sin el elemento de CPU y RAM no se leen.
     pub fn sys_tick(&mut self) {
-        let (cpu, ram) = if self.cfg.sistema { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
+        let (cpu, ram) = if self.cfg.sistema || self.hay_widget(widgets::Tipo::Sistema) { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
         let clock = sysinfo::clock();
-        let changed = cpu.round() != self.cpu_pct.round()
-            || ram.pct.round() != self.ram.pct.round()
-            || clock.minute_key != self.clock.minute_key;
+        // En unos anillos de 32 px no se ve menos de 2 puntos: redibujar por cada uno era pintar el
+        // dock entero casi cada 2 segundos.
+        let changed = (cpu - self.anillos.0).abs() >= 2.0 || (ram.pct - self.anillos.1).abs() >= 1.0 || clock.minute_key != self.clock.minute_key;
         self.cpu_pct = cpu;
         self.ram = ram;
         self.clock = clock;
@@ -1024,9 +1084,15 @@ impl Dock {
         if tray::prune() {
             self.tray_updated();
         }
-        if changed {
+        // Con todos los docks escondidos no hay nada que ver: al salir se pintan con lo último.
+        let mut a_la_vista = false;
+        self.en_todas(|d| a_la_vista |= d.con_dock && (!d.hidden || d.visible_frac > 0.0));
+        if changed && a_la_vista && !self.modo_juego {
+            self.anillos = (cpu, self.ram.pct);
             self.invalidate_todas();
         }
+        self.widgets_debajo();
+        self.widgets_al_dia(false);
     }
 
     pub fn claude_updated(&mut self) {
@@ -1043,6 +1109,7 @@ impl Dock {
             self.rebuild_items();
         }
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
+        self.widgets_al_dia(false);
         self.invalidate_todas();
         self.island_data_changed();
         if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Prod)) {
@@ -1050,10 +1117,20 @@ impl Dock {
         }
     }
 
-    pub fn media_updated(&mut self) {
+    /// Devuelve `false` si solo ha cambiado por dónde va la canción: los navegadores lo avisan a
+    /// cada momento y fuera del panel de música no se ve.
+    fn media_updated(&mut self) -> bool {
         let m = self.media_shared.lock().ok().and_then(|g| g.clone());
         let changed_presence = m.is_some() != self.media.is_some();
+        let que = |m: &Option<media::Media>| m.as_ref().map(|m| (m.title.clone(), m.artist.clone(), m.source.clone(), m.playing, m.thumb_id));
+        let igual = que(&m) == que(&self.media);
         self.media = m;
+        if igual {
+            if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
+                self.draw_panel();
+            }
+            return false;
+        }
         if changed_presence {
             self.rebuild_items();
         }
@@ -1062,6 +1139,7 @@ impl Dock {
         if self.panel.visible() && self.panel_kind == Some(PanelKind::Media) {
             self.draw_panel();
         }
+        true
     }
 
     /// Cada segundo, con el panel de música abierto: avanza la barra de progreso.
@@ -1653,6 +1731,40 @@ impl Dock {
         self.activate(i);
     }
 
+    /// Botón central sobre una app: otra ventana, como en la barra de Windows.
+    pub fn mouse_medio(&mut self, x: i32) {
+        let Some(i) = self.hit_test(x).filter(|i| self.items[*i].kind == Kind::App) else { return };
+        self.otra_ventana(i);
+        self.bounce.insert(item_key(&self.items[i]), Instant::now());
+        if self.cfg.animaciones {
+            self.start_anim();
+        }
+    }
+
+    fn otra_ventana(&self, i: usize) {
+        let it = &self.items[i];
+        apps::launch(&it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone()));
+    }
+
+    /// Rueda sobre el dock o la isla: volumen, de 2 en 2 como las teclas del teclado.
+    pub fn rueda(&mut self, delta: i32) {
+        if !self.cfg.rueda {
+            return;
+        }
+        self.giro += delta;
+        let pasos = self.giro / 120;
+        if pasos == 0 {
+            return;
+        }
+        self.giro -= pasos * 120;
+        let Some((v, _)) = crate::audio::get() else { return };
+        let v = (v * 100.0).round() as i32 + pasos * 2;
+        let v = v.clamp(0, 100);
+        crate::audio::set(v as f32 / 100.0);
+        self.tip.hide();
+        self.island_volumen(v as u32);
+    }
+
     fn tooltip_text(&self, i: usize) -> String {
         let it = &self.items[i];
         match it.kind {
@@ -1934,6 +2046,12 @@ impl Dock {
         HWND::default()
     }
 
+    /// Cada cuánto se mira el borde: `ms`, o más despacio si el ratón lleva un rato quieto (viendo
+    /// un vídeo, escribiendo): nadie va a sacar el dock y son menos veces despertando al procesador.
+    fn cada_borde(&self, ms: u32) -> u32 {
+        if self.raton_en.1.elapsed() < RATON_QUIETO { ms } else { 300 }
+    }
+
     /// Temporizador del borde (cada 100-150 ms con una ventana encima). Recorrer todas las ventanas
     /// cada vez costaba CPU sin necesidad: se hace si el ratón anda junto a un borde, si cambió la
     /// ventana activa y, por si acaso, una vez por segundo.
@@ -1941,6 +2059,12 @@ impl Dock {
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
+        }
+        let mut movido = false;
+        if p != self.raton_en.0 {
+            // Al volver a moverse, el temporizador recupera su ritmo (lo pone `update_overlap`).
+            movido = self.raton_en.1.elapsed() >= RATON_QUIETO;
+            self.raton_en = (p, Instant::now());
         }
         let mut cerca = false;
         self.en_todas(|d| {
@@ -1950,7 +2074,7 @@ impl Dock {
         });
         let antes = std::mem::replace(&mut self.borde_cerca, cerca);
         let otra = unsafe { GetForegroundWindow() } != self.foreground;
-        if cerca || antes || otra || self.overlap_at.elapsed().as_millis() >= 1000 {
+        if cerca || antes || otra || movido || self.overlap_at.elapsed().as_millis() >= 1000 {
             self.update_overlap();
         }
     }
@@ -1992,6 +2116,7 @@ impl Dock {
             self.modo_juego = juego;
             self.registrar_atajo();
             crate::linea::mostrar(!juego);
+            self.widgets_mostrar(!juego);
             if !juego {
                 // Al salir del juego: el aviso de versión nueva que se guardó.
                 self.repetir_aviso = true;
@@ -2077,7 +2202,7 @@ impl Dock {
             // Sin dock aquí: el temporizador del borde puede hacer falta igual (isla escondida).
             unsafe {
                 if vigila && tapado {
-                    SetTimer(Some(self.hwnd), TIMER_EDGE, 120, None);
+                    SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(120), None);
                 } else {
                     let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
                 }
@@ -2095,9 +2220,9 @@ impl Dock {
         // Un solo temporizador basta: mira todas las pantallas.
         unsafe {
             if vigila && self.hidden && !fullscreen {
-                SetTimer(Some(self.hwnd), TIMER_EDGE, 100, None);
+                SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(100), None);
             } else if vigila && tapado && !fullscreen {
-                SetTimer(Some(self.hwnd), TIMER_EDGE, 150, None);
+                SetTimer(Some(self.hwnd), TIMER_EDGE, self.cada_borde(150), None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_EDGE);
             }
@@ -2481,21 +2606,21 @@ impl Dock {
     fn draw_actualizar(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
         use crate::actualizar::Estado;
         let s = self.scale_dpi * k;
-        let (c, a, g) = match &self.act {
-            Estado::Error(_) => (0xFF453A, 1.0, '\u{E7BA}'),
-            Estado::Descargando(_) => (0x0A84FF, 0.45, '\u{E896}'),
-            _ => (0x0A84FF, 1.0, '\u{E896}'),
+        let (c, g) = match &self.act {
+            Estado::Error(_) => (hex(0xFF453A, 1.0), '\u{E7BA}'),
+            Estado::Descargando(_) => (gfx::acento(0.45), '\u{E896}'),
+            _ => (gfx::acento(1.0), '\u{E896}'),
         };
         unsafe {
             brush.SetColor(&ink(0.12));
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
-            brush.SetColor(&hex(c, a));
+            brush.SetColor(&c);
         }
         self.glyph(rt, brush, g, r, 15.0 * s);
         if !matches!(self.act, Estado::Descargando(_)) {
             let p = Vector2 { X: r.right - 4.0 * s, Y: r.top + 4.0 * s };
             unsafe {
-                brush.SetColor(&hex(c, 1.0));
+                brush.SetColor(&c);
                 rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 3.5 * s, radiusY: 3.5 * s }, brush);
             }
         }
@@ -2506,7 +2631,8 @@ impl Dock {
         let s = self.scale_dpi * k;
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let (lado, medio) = (7.0 * s, 1.25 * s);
-        gfx::losa(rt, r, 9.0 * s, s, hex(0x4FC3FF, 1.0), hex(0x1257E0, 1.0));
+        let (arriba, abajo) = gfx::losa_acento();
+        gfx::losa(rt, r, 9.0 * s, s, arriba, abajo);
         // Los cristales pierden un poco de luz hacia abajo a la derecha.
         for (x, y, luz) in [
             (cx - medio - lado, cy - medio - lado, 1.0),
@@ -2857,7 +2983,7 @@ impl Dock {
             let chart_top = y + 22.0;
             let chart_h = 46.0;
             let max = bars.iter().map(|d| d.tokens).max().unwrap_or(0).max(1) as f32;
-            let letters = ["D", "L", "M", "X", "J", "V", "S"];
+            let letters = crate::idioma::INICIALES[usize::from(crate::idioma::ingles())];
             let slot = (r - l) / 7.0;
             for (i, d) in bars.iter().enumerate().take(7) {
                 let x0 = l + slot * i as f32 + 5.0 * s;
@@ -3202,13 +3328,13 @@ impl Dock {
             }
             brush.SetColor(&fg);
             if let Some(f) = self.text.line(16.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                self.text.draw(&rt, &f, &m.title, line(26.0, 24.0), &brush);
+                self.text.draw_tal_cual(&rt, &f, &m.title, line(26.0, 24.0), &brush);
             }
             brush.SetColor(&muted);
             if let Some(f) = self.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                self.text.draw(&rt, &f, &m.artist, line(50.0, 18.0), &brush);
+                self.text.draw_tal_cual(&rt, &f, &m.artist, line(50.0, 18.0), &brush);
                 if !m.album.is_empty() && m.album != m.title {
-                    self.text.draw(&rt, &f, &m.album, line(68.0, 18.0), &brush);
+                    self.text.draw_tal_cual(&rt, &f, &m.album, line(68.0, 18.0), &brush);
                 }
             }
 
@@ -3290,7 +3416,7 @@ impl Dock {
         let s = self.scale_dpi;
         let fg = ink(1.0);
         let muted = ink(0.58);
-        let blue = hex(0x0A84FF, 1.0);
+        let blue = gfx::acento(1.0);
         let (l, r) = (PANEL_PAD * s, pw as f32 - PANEL_PAD * s);
         let gap = CC_GAP * s;
         let icons = self.tray.clone();
@@ -3372,11 +3498,11 @@ impl Dock {
                     let tr = D2D_RECT_F { left: mc.left + 12.0 * s, top: ar.bottom + 6.0 * s, right: mc.right - 10.0 * s, bottom: ar.bottom + 22.0 * s };
                     if let Some(f) = self.text.line(12.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&fg);
-                        self.text.draw(&rt, &f, &m.title, tr, &brush);
+                        self.text.draw_tal_cual(&rt, &f, &m.title, tr, &brush);
                     }
                     if let Some(f) = self.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&muted);
-                        self.text.draw(&rt, &f, &m.artist, D2D_RECT_F { top: tr.bottom - 2.0 * s, bottom: tr.bottom + 14.0 * s, ..tr }, &brush);
+                        self.text.draw_tal_cual(&rt, &f, &m.artist, D2D_RECT_F { top: tr.bottom - 2.0 * s, bottom: tr.bottom + 14.0 * s, ..tr }, &brush);
                     }
                     let cy = mc.bottom - 18.0 * s;
                     let cx = (mc.left + mc.right) / 2.0;
@@ -3751,7 +3877,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::OrdenarWidgets | Hit::Acento(_) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);
@@ -4141,6 +4267,10 @@ impl Dock {
             self.inicio_orden(id);
             return false;
         }
+        if (widgets::CMD_WIDGETS..widgets::CMD_WIDGETS + 10).contains(&id) {
+            self.widgets_orden(id);
+            return false;
+        }
         // Lista de accesos: abrir, o fijar/quitar y volver a abrir el menú para verlo.
         if (CMD_JUMP..CMD_JUMP + 40).contains(&id) {
             if let Some(j) = self.menu_jumps.get(id - CMD_JUMP) {
@@ -4191,9 +4321,7 @@ impl Dock {
             }
             CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
             CMD_NEW | CMD_NEW_APP => {
-                let it = &self.items[i];
-                let target = it.pinned.as_ref().map(|p| p.launch.clone()).unwrap_or(it.icon_source.clone());
-                apps::launch(&target);
+                self.otra_ventana(i);
             }
             CMD_CLOSE => self.menu_windows.iter().for_each(|h| apps::close(*h)),
             CMD_PIN => {
@@ -4229,6 +4357,8 @@ impl Dock {
 
 /// Lo que el dock espera a esconderse después de que el ratón salga de él.
 const GRACIA: std::time::Duration = std::time::Duration::from_millis(600);
+/// Sin moverse este rato, el ratón se da por quieto (ver `cada_borde`).
+const RATON_QUIETO: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// ¿El ratón saca el dock o lo mantiene a la vista? Escondido, solo cuenta tocar el borde de abajo.
 /// A la vista cuentan la cápsula con lo que crece al ampliarse y toda la franja hasta el borde:
