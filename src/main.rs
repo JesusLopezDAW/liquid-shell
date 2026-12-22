@@ -167,6 +167,7 @@ fn no_perder(msg: u32) -> bool {
             | panel::WM_PANEL_TECLA
             | dock::WM_INICIO
             | dock::WM_ISLAND
+            | dock::WM_WIDGET
             | menu::WM_MENU_CMD
             | WM_EVENTO
             | WM_OPEN_SETTINGS
@@ -259,6 +260,10 @@ fn evento(event: u32, hwnd: HWND) {
                     d.window_changed(hwnd, true);
                 }
                 d.update_overlap_todas();
+                if event == EV_FOREGROUND {
+                    d.widgets_debajo();
+                    d.widgets_al_dia(false);
+                }
             });
         }
         EV_LOCATIONCHANGE => {
@@ -379,6 +384,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     d.usar_panel();
                     d.inicio_datos()
                 });
+                LRESULT(0)
+            }
+            dock::WM_WIDGET => {
+                with_dock(|d| d.widget_aviso(wp.0, HWND(lp.0 as _)));
                 LRESULT(0)
             }
             dock::WM_ISLAND => {
@@ -524,6 +533,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     // solo se recoloca si de verdad cambiaron las pantallas.
                     if msg != WM_SETTINGCHANGE || d.pantallas_cambiaron() {
                         d.rehacer_pantallas();
+                        d.widgets_colocar();
                     }
                     d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
                 });
@@ -691,6 +701,7 @@ fn main() -> windows::core::Result<()> {
             // Un dock y una isla más por cada pantalla (según Configuración › Pantallas).
             d.rehacer_pantallas();
             d.registrar_atajo();
+            d.widgets_aplicar();
         });
 
         if !KEEP_TASKBAR {

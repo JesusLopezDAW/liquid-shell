@@ -117,6 +117,18 @@ fn distancia(dias: i32) -> String {
     }
 }
 
+/// Para el widget del reloj: el festivo que se acerca o, si no hay, el número de semana.
+pub(super) fn pie_de_hoy() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let hoy = dia_de(t.wYear as i32, t.wMonth as u32, t.wDay as u32);
+    match (0..=15).find_map(|d| festivo(hoy + d).map(|f| (d, f))) {
+        Some((0, f)) => f.to_string(),
+        Some((1, f)) => format!("{f}, mañana"),
+        Some((d, f)) => format!("{f}, en {d} días"),
+        None => format!("Semana {}", semana(hoy)),
+    }
+}
+
 impl Calendario {
     fn a_hoy(&mut self) {
         let t = unsafe { GetLocalTime() };

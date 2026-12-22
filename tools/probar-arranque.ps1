@@ -212,6 +212,34 @@ Vivo 'configuración otra vez'
 Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue
 Start-Process $Exe -ArgumentList '--quit' -Wait
 if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit' }
+# Widgets del escritorio: salen los tres, debajo de las ventanas, y se mueven arrastrándolos.
+if ($env:GITHUB_ACTIONS) {
+    Set-Content $ajustes "widgets=si`nacento=1"
+    $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru; Start-Sleep 8
+    Memoria 'con los tres widgets, al arrancar'
+    (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
+    Captura '8-widgets'
+    function Widgets { Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellWidget' -and $_.Vis } }
+    $w = @(Widgets)
+    if ($w.Count -ne 3) { throw "widgets: hay $($w.Count) y tenían que ser 3" }
+    $uno = $w | Sort-Object T | Select-Object -First 1
+    Mover ($uno.L + 60) ($uno.T + 60); [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    foreach ($d in 80, 160, 240, 320) { Mover ($uno.L + 60 - $d) ($uno.T + 60 + $d / 4); Start-Sleep -Milliseconds 100 }
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 1
+    $luego = Widgets | Where-Object { $_.H -eq $uno.H }
+    "Widget: de $($uno.L),$($uno.T) a $($luego.L),$($luego.T)"
+    Clic 8 16; Start-Sleep 1; Captura '8b-widgets-menu'
+    if ($luego.L -gt $uno.L - 200) { throw 'el widget no se ha movido al arrastrarlo' }
+    Teclas '{ESC}'
+    # Una ventana traída delante los tapa.
+    [W]::ShowWindow($app, 9) | Out-Null; [W]::SetForegroundWindow($app) | Out-Null; Start-Sleep 3; Captura '8c-widgets-debajo'
+    Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '8d-acento'
+    Vivo 'widgets'
+    Get-Content (Join-Path (Split-Path $ajustes) 'widgets.txt')
+    Start-Process $Exe -ArgumentList '--quit' -Wait
+    if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit (widgets)' }
+    Remove-Item $ajustes, (Join-Path (Split-Path $ajustes) 'widgets.txt') -ErrorAction SilentlyContinue
+}
 Stop-Process -Id $bloc.Id -Force -ErrorAction SilentlyContinue
 Get-Content (Join-Path $Salida 'cursor.txt') -ErrorAction SilentlyContinue
 'Todo bien'

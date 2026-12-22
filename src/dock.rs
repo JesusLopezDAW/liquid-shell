@@ -12,6 +12,7 @@ mod ajustes;
 mod calendario;
 mod inicio;
 mod island;
+mod widgets;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -70,6 +71,7 @@ const ATAJO_WIN: i32 = 2;
 const ATAJO_APP: i32 = 11;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
+pub use widgets::WM_WIDGET;
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
 
 // Medidas en píxeles lógicos. Rejilla de 4: icono 32, márgenes 12, cápsula 56.
@@ -341,6 +343,8 @@ pub struct Dock {
     text: Text,
     stroke: Option<ID2D1StrokeStyle>,
     comp: Comp,
+    /// Widgets del escritorio (vacío si están apagados).
+    widgets: Vec<widgets::Widget>,
     glass: GlassWindow,
     bitmaps: HashMap<String, Option<ID2D1Bitmap>>,
     tip: Tooltip,
@@ -459,6 +463,7 @@ impl Dock {
             crate::config::Tema::Claro => true,
             crate::config::Tema::Auto => crate::config::windows_light(),
         });
+        gfx::set_acento(gfx::ACENTOS[cfg.acento]);
         crate::claude::set_enabled(cfg.claude);
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
@@ -510,6 +515,7 @@ impl Dock {
             stroke,
             comp,
             glass,
+            widgets: Vec::new(),
             bitmaps: HashMap::new(),
             tip,
             panel,
@@ -1027,6 +1033,7 @@ impl Dock {
             d.invalidate();
             d.island_draw();
         });
+        self.widgets_repintar();
         if self.panel.visible() {
             self.draw_panel();
         }
@@ -1035,7 +1042,7 @@ impl Dock {
     /// Cada 2 s (o lo elegido en Configuración): CPU, RAM y reloj. Solo redibuja si algo
     /// visible cambia. Sin el elemento de CPU y RAM no se leen.
     pub fn sys_tick(&mut self) {
-        let (cpu, ram) = if self.cfg.sistema { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
+        let (cpu, ram) = if self.cfg.sistema || self.hay_widget(widgets::Tipo::Sistema) { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
         let clock = sysinfo::clock();
         // En unos anillos de 32 px no se ve menos de 2 puntos: redibujar por cada uno era pintar el
         // dock entero casi cada 2 segundos.
@@ -1065,6 +1072,8 @@ impl Dock {
             self.anillos = (cpu, self.ram.pct);
             self.invalidate_todas();
         }
+        self.widgets_debajo();
+        self.widgets_al_dia(false);
     }
 
     pub fn claude_updated(&mut self) {
@@ -1081,6 +1090,7 @@ impl Dock {
             self.rebuild_items();
         }
         self.claude = self.claude_shared.lock().ok().and_then(|g| g.clone());
+        self.widgets_al_dia(false);
         self.invalidate_todas();
         self.island_data_changed();
         if self.panel.visible() && matches!(self.panel_kind, Some(PanelKind::Claude | PanelKind::Prod)) {
@@ -2030,6 +2040,7 @@ impl Dock {
             self.modo_juego = juego;
             self.registrar_atajo();
             crate::linea::mostrar(!juego);
+            self.widgets_mostrar(!juego);
             if !juego {
                 // Al salir del juego: el aviso de versión nueva que se guardó.
                 self.repetir_aviso = true;
@@ -4178,6 +4189,10 @@ impl Dock {
     pub fn menu_command(&mut self, id: usize) -> bool {
         if (inicio::CMD_INI..inicio::CMD_INI + 10).contains(&id) {
             self.inicio_orden(id);
+            return false;
+        }
+        if (widgets::CMD_WIDGETS..widgets::CMD_WIDGETS + 10).contains(&id) {
+            self.widgets_orden(id);
             return false;
         }
         // Lista de accesos: abrir, o fijar/quitar y volver a abrir el menú para verlo.
