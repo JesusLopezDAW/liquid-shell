@@ -1,9 +1,7 @@
 //! Uso y límites de Claude.
 //!
-//! De momento se leen del resumen local (`usage_server.py`, en 127.0.0.1:47815), que es quien
-//! renueva el inicio de sesión de Claude Code. Si liquid-shell también lo renovara, los dos programas
-//! se pisarían el token de renovación y la sesión acabaría invalidada. Cuando Seelen se retire,
-//! esa lógica pasará aquí y el script desaparecerá.
+//! Un hilo reúne cada minuto lo de cada cuenta visible (`usage.rs` para Claude, `cuentas.rs` para
+//! Codex), lo deja en memoria compartida y avisa al dock con `WM_CLAUDE`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -131,8 +129,8 @@ fn parse(v: &Value) -> Result<Usage, String> {
                     .collect()
             })
             .unwrap_or_default(),
-        scoped: pairs(&v, "scoped"),
-        breakdown: pairs(&v, "breakdown"),
+        scoped: pairs(v, "scoped"),
+        breakdown: pairs(v, "breakdown"),
         day_detail: v.get("days").and_then(|d| d.as_array()).map(|a| a.iter().map(parse_day).collect()).unwrap_or_default(),
         plan_days: v
             .get("planWeek")
@@ -202,7 +200,8 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
     std::thread::spawn(move || {
         let mut collector = crate::usage::Collector::new();
         let mut others: std::collections::HashMap<String, crate::usage::Collector> = Default::default();
-        let mut codex = crate::cuentas::CodexState::default();
+        // Un estado por cuenta: con dos de Codex, una enseñaba los límites de la otra.
+        let mut codex: std::collections::HashMap<String, crate::cuentas::CodexState> = Default::default();
         loop {
             if !ENABLED.load(Ordering::Relaxed) {
                 let _ = rx.recv_timeout(Duration::from_secs(3600));
@@ -210,12 +209,14 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
             }
             let v = collector.collect();
             let u = parse(&v).unwrap_or_else(|e| Usage { error: Some(e), ..Default::default() });
-            *shared.lock().unwrap() = Some(u);
+            if let Ok(mut g) = shared.lock() {
+                *g = Some(u);
+            }
             // Las demás cuentas visibles (otras de Claude y Codex): cada una con lo suyo.
             let mut usos = Vec::new();
-            for c in crate::cuentas::detectar().into_iter().filter(|c| c.visible && !c.principal) {
+            for c in crate::cuentas::buscar().into_iter().filter(|c| c.visible && !c.principal) {
                 let uso = match c.prov {
-                    crate::cuentas::Prov::Codex => codex.leer(&c.dir),
+                    crate::cuentas::Prov::Codex => codex.entry(c.id.clone()).or_default().leer(&c.dir),
                     crate::cuentas::Prov::Claude => {
                         let col = others.entry(c.id.clone()).or_insert_with(|| {
                             let file = format!("ultimos_limites_{}.json", c.id.replace([':', '\\', '/'], "_"));

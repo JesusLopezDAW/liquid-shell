@@ -1,0 +1,143 @@
+﻿# Prueba de arranque: abre liquid-shell con la barra de Windows a la vista, lo usa un poco (isla, menú,
+# minimizar y restaurar desde el dock) y guarda capturas y el consumo. Falla si el programa se cierra.
+#   .\tools\probar-arranque.ps1 -Salida capturas
+# Pensada para GitHub Actions. En un PC, cierra antes la versión instalada: mueve el ratón y hace clics.
+param([string]$Salida = 'capturas', [string]$Exe = 'target\release\liquid-shell.exe')
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Salida | Out-Null
+$Salida = (Resolve-Path $Salida).Path
+$Exe = (Resolve-Path $Exe).Path
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class W {
+  public struct R { public int L, T, Rr, B; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+"@
+[W]::SetProcessDPIAware() | Out-Null
+
+function Captura($nombre) {
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($img)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $img.Save((Join-Path $Salida "$nombre.png")); $g.Dispose(); $img.Dispose()
+}
+function Mover($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; [W]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(1, 1, 0, 0, [IntPtr]::Zero) }
+function Clic($abajo, $arriba) { [W]::mouse_event($abajo, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event($arriba, 0, 0, 0, [IntPtr]::Zero) }
+function Ventanas($procId) {
+    $script:lista = @()
+    [W]::EnumWindows({ param($h, $l) $q = 0; [W]::GetWindowThreadProcessId($h, [ref]$q) | Out-Null
+        if ($q -eq $procId) { $s = New-Object System.Text.StringBuilder 200; [W]::GetClassName($h, $s, 200) | Out-Null; $r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+            $script:lista += [pscustomobject]@{ H = $h; Clase = "$s"; Vis = [W]::IsWindowVisible($h); L = $r.L; T = $r.T; R = $r.Rr; B = $r.B } }
+        $true }, [IntPtr]::Zero) | Out-Null
+    $script:lista
+}
+# Una combinación por llamada: SendKeys da por no válidas dos seguidas con Ctrl ('^a^c').
+function Teclas { foreach ($t in $args) { [System.Windows.Forms.SendKeys]::SendWait($t); Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 450 }
+function Comprobar($que, $espero) {
+    $hay = Get-Clipboard
+    if ($hay -cne $espero) { Captura 'fallo-buscador'; throw "Buscador, ${que}: se esperaba '$espero' y hay '$hay'" }
+}
+$p = $null
+function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $paso (código $($p.ExitCode))" } }
+
+$pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$cx = $pant.Width / 2
+Captura '0-antes'
+$bloc = Start-Process charmap.exe -PassThru
+Start-Sleep 3
+$p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
+Start-Sleep 8
+Vivo 'arranque'
+Ventanas $p.Id | Format-Table -AutoSize | Out-String -Width 200 | Tee-Object (Join-Path $Salida 'ventanas.txt')
+Mover ($pant.Width - 40) ($pant.Height / 3)
+Start-Sleep 1
+Captura '1-reposo'
+
+# Consumo en reposo durante 20 s
+$p.Refresh(); $c0 = $p.TotalProcessorTime.TotalMilliseconds
+Start-Sleep 20
+$p.Refresh(); $cpu = ($p.TotalProcessorTime.TotalMilliseconds - $c0) / 200
+"RAM privada {0:N1} MB | CPU en reposo {1:N2} % de un núcleo" -f ($p.PrivateMemorySize64 / 1MB), $cpu | Tee-Object (Join-Path $Salida 'consumo.txt')
+
+# Isla abierta al pasar el ratón
+Mover $cx 12; Start-Sleep 2; Captura '2-isla'
+Mover ($pant.Width - 40) ($pant.Height / 3); Start-Sleep 2
+Vivo 'isla'
+
+# El diario del cursor apunta en segundo plano lo que pasa durante los clics.
+$diario = Start-Process $Exe -ArgumentList '--cursor', (Join-Path $Salida 'cursor.txt') -PassThru
+
+# Recorre el dock buscando el icono de la app abierta: un clic la minimiza y otro la restaura.
+$dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+$app = (Get-Process -Id $bloc.Id).MainWindowHandle
+$resultado = 'no se encontró el dock'
+if ($dock) {
+    $y = $dock.B - 28
+    $resultado = 'no se encontró el icono'
+    # El primer icono es el botón de inicio: abre nuestro menú, se busca, se lista todo y Escape lo cierra.
+    Mover ($dock.L + 66) $y; Start-Sleep -Milliseconds 700; Captura '3-dock-raton'
+    Clic 2 4; Start-Sleep 4; Captura '3b-inicio'
+    $menu = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }
+    if (-not $menu.Vis) { throw 'el botón de inicio no abrió el menú' }
+    Teclas '{DOWN}{RIGHT}'; Captura '3c-flechas'
+    # El buscador es un cuadro de texto: seleccionar, copiar, cortar, pegar y deshacer.
+    Teclas 'hola que tal'
+    Teclas '^a' '^c'; Captura '3d-seleccion'
+    Comprobar 'Ctrl+A y Ctrl+C' 'hola que tal'
+    Teclas '{END}' '^+{LEFT}' '^x'; Comprobar 'Ctrl+Mayús+izquierda y Ctrl+X' 'tal'
+    Teclas '^z' '^a' '^c'; Comprobar 'Ctrl+Z' 'hola que tal'
+    Teclas '{HOME}' '^{DEL}' '^v' '^a' '^c'; Comprobar 'Ctrl+Supr y Ctrl+V' 'hola que talque tal'
+    Mover ($menu.L + 66) ($menu.T + 40); Clic 2 4; Clic 2 4; Start-Sleep -Milliseconds 300
+    Teclas '^c'; Comprobar 'doble clic' 'hola'
+    Teclas '^a' '12*3'; Captura '3e-cuenta'
+    Teclas '^a' 'pa'; Captura '3f-buscar'
+    # Escape borra lo escrito y el siguiente cierra.
+    Teclas '{ESC}'
+    Mover ($menu.R - 78) ($menu.T + 88); Start-Sleep -Milliseconds 300; Clic 2 4; Start-Sleep 2; Captura '3g-todas'
+    if (-not (Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape cerró el menú con texto escrito' }
+    Teclas '{ESC}'; Start-Sleep 1
+    if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape no cerró el menú de inicio' }
+    Vivo 'menú de inicio'
+    [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
+    # Las apps empiezan después del botón de inicio y su línea.
+    for ($x = $dock.L + 121; $x -lt $cx + 40; $x += 44) {
+        Mover $x $y; Start-Sleep -Milliseconds 700
+        Clic 2 4; Start-Sleep -Milliseconds 1500
+        if (-not [W]::IsIconic($app)) {
+            $resultado = "restaurada desde el dock; delante: $([W]::GetForegroundWindow() -eq $app)"
+            Captura '4-restaurada'
+            Mover $x $y; Start-Sleep -Milliseconds 500
+            Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5-menu'
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
+            break
+        }
+    }
+}
+"Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
+Vivo 'dock'
+
+# Configuración
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'
+Vivo 'configuración'
+
+# Cierre limpio
+Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue
+Start-Process $Exe -ArgumentList '--quit' -Wait
+if (-not $p.WaitForExit(8000)) { $p.Kill(); throw 'liquid-shell no se cerró con --quit' }
+Stop-Process -Id $bloc.Id -Force -ErrorAction SilentlyContinue
+Get-Content (Join-Path $Salida 'cursor.txt') -ErrorAction SilentlyContinue
+'Todo bien'

@@ -52,11 +52,19 @@ pub fn load_pins() -> Vec<Pinned> {
     }
 }
 
-pub fn save_pins(pins: &[Pinned]) {
-    let p = path();
+/// Guarda un archivo sin riesgo de dejarlo a medias: se escribe aparte y se cambia de golpe. Si el
+/// PC se apagaba justo entonces, se perdían las apps fijadas o su orden.
+pub fn guardar_archivo(p: &std::path::Path, text: &str) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    let tmp = p.with_extension("txt.tmp");
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+pub fn save_pins(pins: &[Pinned]) {
     let text: String = pins
         .iter()
         .map(|x| {
@@ -70,7 +78,7 @@ pub fn save_pins(pins: &[Pinned]) {
             )
         })
         .collect();
-    let _ = std::fs::write(p, text);
+    guardar_archivo(&path(), &text);
 }
 
 /// Orden de los iconos del dock (elegido arrastrando), en `orden.txt`: una clave por línea.
@@ -80,16 +88,24 @@ fn order_path() -> PathBuf {
 
 pub fn load_order() -> Vec<String> {
     std::fs::read_to_string(order_path())
-        .map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        .map(|t| t.lines().filter(|l| !l.is_empty()).map(apps::sin_version).collect())
         .unwrap_or_default()
 }
 
 pub fn save_order(order: &[String]) {
-    let p = order_path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(p, order.join("\n"));
+    guardar_archivo(&order_path(), &order.join("\n"));
+}
+
+/// Apps fijadas en el menú de inicio, en `inicio.txt`: `lo que se abre<tab>nombre` por línea.
+/// `None` si aún no se ha cambiado nada (salen las fijadas del dock).
+pub fn load_inicio() -> Option<Vec<(String, String)>> {
+    let t = std::fs::read_to_string(path().with_file_name("inicio.txt")).ok()?;
+    Some(t.lines().filter_map(|l| l.split_once('\t')).map(|(a, n)| (a.to_string(), n.to_string())).collect())
+}
+
+pub fn save_inicio(fijas: &[(String, String)]) {
+    let text: String = fijas.iter().map(|(a, n)| format!("{a}\t{}\n", n.replace(['\t', '\n'], " "))).collect();
+    guardar_archivo(&path().with_file_name("inicio.txt"), &text);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -118,6 +134,10 @@ pub enum Tema {
 
 #[derive(Clone, Debug)]
 pub struct Ajustes {
+    /// Botón de inicio en el dock, a la izquierda del todo.
+    pub inicio: bool,
+    /// Al pulsarlo, el menú de liquid-shell; si no, el de Windows.
+    pub inicio_propio: bool,
     pub isla: bool,
     pub sistema: bool,
     pub claude: bool,
@@ -139,7 +159,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -165,13 +185,18 @@ fn ajustes_path() -> PathBuf {
 }
 
 pub fn load_ajustes() -> Ajustes {
+    std::fs::read_to_string(ajustes_path()).map(|t| leer_ajustes(&t)).unwrap_or_default()
+}
+
+fn leer_ajustes(text: &str) -> Ajustes {
     let mut a = Ajustes::default();
-    let Ok(text) = std::fs::read_to_string(ajustes_path()) else { return a };
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim());
         let on = v == "si";
         match k {
+            "inicio" => a.inicio = on,
+            "inicio_propio" => a.inicio_propio = on,
             "isla" => a.isla = on,
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
@@ -203,9 +228,15 @@ pub fn load_ajustes() -> Ajustes {
 }
 
 pub fn save_ajustes(a: &Ajustes) {
+    guardar_archivo(&ajustes_path(), &ajustes_txt(a));
+}
+
+fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
-    let text = format!(
-        "isla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+    format!(
+        "inicio={}\ninicio_propio={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        b(a.inicio),
+        b(a.inicio_propio),
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),
@@ -226,13 +257,7 @@ pub fn save_ajustes(a: &Ajustes) {
         a.refresco,
         pantalla_txt(a.dock_pantalla),
         pantalla_txt(a.isla_pantalla)
-    );
-    let p = ajustes_path();
-    let _ = std::fs::create_dir_all(dir());
-    let tmp = p.with_extension("txt.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    )
 }
 
 /// ¿Windows está en modo claro para las apps?
@@ -253,4 +278,24 @@ pub fn windows_light() -> bool {
         )
     };
     ok.is_ok() && v != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ajustes_ida_y_vuelta() {
+        let a = Ajustes { isla: false, isla_max: IslaMax::Rayita, isla_flotante: true, tema: Tema::Auto, refresco: 5, dock_pantalla: 1, isla_pantalla: 3, ..Default::default() };
+        let b = leer_ajustes(&ajustes_txt(&a));
+        assert_eq!(ajustes_txt(&a), ajustes_txt(&b));
+        assert!(!b.isla && b.isla_flotante && b.refresco == 5 && b.isla_pantalla == 3);
+    }
+
+    #[test]
+    fn ajustes_raros_toman_el_valor_por_defecto() {
+        let a = leer_ajustes("refresco=0\ntema=morado\nsin igual\notra=cosa\n");
+        assert_eq!(a.refresco, 2);
+        assert!(a.tema == Tema::Oscuro && a.isla);
+    }
 }

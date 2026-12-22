@@ -48,12 +48,6 @@ struct Card {
     minimized: bool,
 }
 
-impl Card {
-    fn hwnd(&self) -> HWND {
-        self.members[0].0
-    }
-}
-
 fn frame_rect(h: HWND) -> RECT {
     use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     let mut r = RECT::default();
@@ -307,7 +301,6 @@ fn draw(st: &mut State) {
             }
         }
     }
-    let _ = st.glass.end();
 }
 
 /// Botón de cerrar en la franja del título (a la derecha).
@@ -344,20 +337,19 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 if h != st.hover || on_close != st.hover_close {
                     st.hover = h;
                     st.hover_close = on_close;
-                    redraw(st);
+                    draw(st);
                 }
                 Some(LRESULT(0))
             }
             0x02A3 /* WM_MOUSELEAVE */ => {
                 st.tracking = false;
                 st.hover = None;
-                redraw(st);
+                draw(st);
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let h = hit(st, x, y);
                 if let Some(i) = h {
-                    let target = st.cards[i].hwnd();
                     let group: Vec<HWND> = st.cards[i].members.iter().map(|m| m.0).collect();
                     let r = title_close(i, st.scale);
                     let on_close = (x as f32) >= r.left && (x as f32) <= r.right && (y as f32) >= r.top && (y as f32) <= r.bottom;
@@ -366,7 +358,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         for h in group.iter().filter(|h| st.app_wins.contains(h)) {
                             crate::apps::close(*h);
                         }
-                        let _ = target;
                         let c = st.cards.remove(i);
                         unregister(&c);
                         st.hover = None;
@@ -398,7 +389,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 if inr(&wr, 6) || inr(&st.anchor, 6) || inr(&bridge, 0) {
                     st.outside = 0;
                 } else {
-                    st.outside += 1;
+                    st.outside = st.outside.saturating_add(1);
                     if st.outside >= 2 {
                         hide_st(st);
                     }
@@ -420,10 +411,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         DefWindowProcW(hwnd, msg, wp, lp)
     }
-}
-
-fn redraw(st: &mut State) {
-    draw(st);
 }
 
 fn size_of_cards(n: usize) -> (f32, f32) {
@@ -537,7 +524,7 @@ pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_l
         }
         let (lw, lh) = size_of_cards(st.cards.len());
         let (w, h) = ((lw * scale).round() as i32, (lh * scale).round() as i32);
-        let x = (cx - w / 2).clamp(mon_left + 8, mon_right - w - 8);
+        let x = gfx::acotar(cx - w / 2, mon_left + 8, mon_right - w - 8);
         let _ = st.glass.resize(w, h, RADIUS * scale);
         unsafe {
             let _ = SetWindowPos(st.hwnd, Some(HWND_TOPMOST), x, bottom - h, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -546,6 +533,11 @@ pub fn show(wins: &[HWND], cx: i32, bottom: i32, anchor: RECT, scale: f32, mon_l
         draw(st);
         place_thumbs(st);
     });
+}
+
+/// ¿Se están viendo las miniaturas? (el dock no se esconde mientras tanto)
+pub fn visible() -> bool {
+    PREVIEW.with(|p| p.try_borrow().ok().and_then(|g| g.as_ref().map(|st| unsafe { IsWindowVisible(st.hwnd).as_bool() })).unwrap_or(false))
 }
 
 pub fn hide() {

@@ -10,7 +10,7 @@ Lee también `ROADMAP.md` (hecho y próximas tareas), `README.md` y `CONTRIBUTIN
 - **Consumo mínimo ante todo** (~57 MB privados, CPU ~0 % en reposo): nada de temporizadores rápidos sin animación; redibujar solo cuando algo cambia; medir antes y después.
 - **Estilo Apple "Liquid Glass"**: cristal ahumado, rejilla de 4 px, márgenes generosos, elementos uniformes, animaciones suaves. Comprobar con capturas ampliadas antes de dar algo por bueno.
 - **Problemas conocidos = aviso amable con su solución**, nunca un "fallo" genérico.
-- Le gusta poder configurarlo todo: las opciones de comportamiento van al panel de Configuración (pendiente).
+- Le gusta poder configurarlo todo: las opciones de comportamiento van al panel de Configuración.
 - No le gustó el temporizador "Enfoque" (se quitó).
 
 ## Compilar, probar e instalar
@@ -22,7 +22,8 @@ cargo build --release                      # liquid-shell.exe
 
 - La versión instalada vive en `%LOCALAPPDATA%\Programs\liquid-shell` y arranca **elevada** con la tarea programada `\liquid-shell\liquid-shell`. Para actualizarla: abrir `dist\liquid-shell-setup.exe` (pide UAC al usuario) y pulsar Actualizar; cierra la versión en marcha y la sustituye.
 - Para probar con clics simulados: cerrar la instalada y lanzar `target\release\liquid-shell.exe` **sin elevar** (Windows bloquea la entrada simulada hacia procesos elevados). Al acabar, volver a la instalada (`schtasks /run /tn "\liquid-shell\liquid-shell"`).
-- `liquid-shell.exe --uso-json archivo.json` vuelca los datos de uso de Claude; `--quit` cierra la instancia; `--keep-taskbar` no oculta la barra de Windows.
+- `liquid-shell.exe --uso-json archivo.json` vuelca los datos de uso de Claude; `--quit` cierra la instancia; `--keep-taskbar` no oculta la barra de Windows; `--cursor archivo.txt` apunta un minuto el estado del cursor y del foco.
+- Desde la nube (Linux) se revisa con `cargo clippy --release --all-targets --target x86_64-pc-windows-msvc`; cada pull request se compila, prueba y abre en un Windows de GitHub, que deja capturas y el instalador como descargas de la ejecución.
 - Cambios en HKCU o en `%APPDATA%`/`%LOCALAPPDATA%` hechos desde las herramientas de Claude pueden ir a una copia privada de la app: hacerlos con scripts `.ps1` lanzados en la terminal del usuario. PowerShell 5.1 necesita los `.ps1` en UTF-8 **con BOM** si llevan acentos.
 
 ## Publicar versiones
@@ -44,8 +45,6 @@ Los commits llevan al final: `Co-Authored-By: Claude <noreply@anthropic.com>` (s
 - últimos límites buenos en `%APPDATA%\liquid-shell\ultimos_limites.json`.
 - **Nunca imprimir ni registrar el token.** El crédito mensual de API no se puede obtener con este login.
 
-## Próximo (por orden)
+## Próximo
 
-1. Panel de Configuración: activar/quitar isla, CPU/RAM y Claude; comportamiento de la isla con ventanas maximizadas (esconderse, rayita o siempre visible); cuenta de Claude; modo claro/oscuro; opciones de consumo y medidor real de consumo.
-2. Actualizaciones automáticas desde GitHub Releases con notas del parche (aviso en la isla, botón Actualizar).
-3. El resto en `ROADMAP.md`.
+Ver «Pendiente» en `ROADMAP.md`.

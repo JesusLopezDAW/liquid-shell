@@ -55,6 +55,10 @@ pub struct Uso {
 /// Uso de las cuentas que no son la principal: (id, uso). Lo rellena el hilo de Claude.
 pub static USOS: Mutex<Vec<(String, Uso)>> = Mutex::new(Vec::new());
 
+/// Cuentas de la última búsqueda. Buscarlas lee la ficha de Claude Code (`~/.claude.json`, que puede
+/// pesar varios MB): lo hace el hilo de Claude cada minuto y el dock solo copia el resultado.
+static CONOCIDAS: Mutex<Option<Vec<Cuenta>>> = Mutex::new(None);
+
 pub const PALETA: [u32; 6] = [0xD97757, 0x10A37F, 0x0A84FF, 0xBF5AF2, 0xFF9F0A, 0xFF375F];
 
 fn home() -> PathBuf {
@@ -90,6 +94,9 @@ fn load_prefs() -> Prefs {
 
 /// Guarda visibilidad y color de cada cuenta (conserva las carpetas añadidas a mano).
 pub fn guardar(cuentas: &[Cuenta]) {
+    if let Ok(mut g) = CONOCIDAS.lock() {
+        *g = Some(cuentas.to_vec());
+    }
     let prefs = load_prefs();
     let mut t = String::new();
     for e in &prefs.extra {
@@ -243,7 +250,22 @@ fn codex_dir() -> PathBuf {
 }
 
 /// Cuentas encontradas en este PC, con las preferencias aplicadas.
-pub fn detectar() -> Vec<Cuenta> {
+/// Busca las cuentas y guarda el resultado para `conocidas`.
+pub fn buscar() -> Vec<Cuenta> {
+    let v = detectar();
+    if let Ok(mut g) = CONOCIDAS.lock() {
+        *g = Some(v.clone());
+    }
+    v
+}
+
+/// Las de la última búsqueda, sin tocar el disco (salvo la primera vez).
+pub fn conocidas() -> Vec<Cuenta> {
+    let v = CONOCIDAS.lock().ok().and_then(|g| g.clone());
+    v.unwrap_or_else(buscar)
+}
+
+fn detectar() -> Vec<Cuenta> {
     let prefs = load_prefs();
     let mut dirs: Vec<(PathBuf, bool)> = vec![(home().join(".claude"), true)];
     if let Ok(rd) = std::fs::read_dir(home()) {
@@ -407,9 +429,7 @@ fn codex_from_logs(dir: &Path) -> Option<Uso> {
     newest(&dir.join("sessions"), &mut best, 0);
     let (_, file) = best?;
     // Solo el final del archivo: ahí está lo último.
-    let data = std::fs::read(&file).ok()?;
-    let tail = &data[data.len().saturating_sub(512 * 1024)..];
-    let text = String::from_utf8_lossy(tail);
+    let text = crate::activity::tail(&file, 512 * 1024)?;
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     for line in text.lines().rev() {
         if !line.contains("rate_limits") {
@@ -473,5 +493,22 @@ impl CodexState {
             }));
         }
         self.last.clone().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn limites_de_codex_por_duracion() {
+        // Da igual en qué orden vengan: la de 5 h es la sesión y la de 7 días, la semana.
+        let a = codex_lim(&json!({ "used_percent": 41.6, "window_minutes": 10080 }), 0).unwrap();
+        let b = codex_lim(&json!({ "used_percent": 7, "limit_window_seconds": 18000 }), 0).unwrap();
+        let u = codex_uso(vec![a, b]);
+        assert_eq!(u.session.unwrap().pct, 7);
+        assert_eq!(u.week.unwrap().pct, 42);
+        assert!(codex_lim(&json!({}), 0).is_none());
     }
 }

@@ -47,7 +47,7 @@ impl IconCache {
     }
 
     /// Icono de la bandeja (HICON) → mapa de bits.
-    pub fn from_hicon(&self, icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<IWICBitmapSource> {
+    pub fn de_hicon(&self, icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<IWICBitmapSource> {
         unsafe {
             let bmp = self.wic.CreateBitmapFromHICON(icon).ok()?;
             self.to_pbgra(&bmp.into())

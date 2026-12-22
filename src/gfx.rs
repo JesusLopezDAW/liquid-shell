@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
-use windows::core::{HSTRING, w};
+use windows::core::w;
 use windows_numerics::Vector2;
 
 pub fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -45,6 +45,12 @@ pub fn ink(a: f32) -> D2D1_COLOR_F {
 /// Lo contrario de `ink`: texto oscuro sobre un botón blanco (o claro sobre uno negro).
 pub fn paper(a: f32) -> D2D1_COLOR_F {
     if is_light() { color(1.0, 1.0, 1.0, a) } else { color(0.07, 0.07, 0.09, a) }
+}
+
+/// Deja `v` entre `min` y `max`. Si no cabe (un panel más ancho que la pantalla), gana `min`:
+/// `i32::clamp` se detiene con un fallo en ese caso y cerraba liquid-shell.
+pub fn acotar(v: i32, min: i32, max: i32) -> i32 {
+    v.min(max).max(min)
 }
 
 pub fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
@@ -211,11 +217,6 @@ pub fn ring(
     }
 }
 
-#[allow(dead_code)]
-pub fn hs(s: &str) -> HSTRING {
-    HSTRING::from(s)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Liquid Glass
 // ---------------------------------------------------------------------------------------------
@@ -326,6 +327,27 @@ impl Muelle {
         self.v = v;
         self.o = v;
         self.vel = 0.0;
+    }
+}
+
+/// Losa de color con aspecto de vidrio (como un icono de Mac): degradado, brillo arriba y canto de luz.
+pub fn losa(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radio: f32, s: f32, arriba: D2D1_COLOR_F, abajo: D2D1_COLOR_F) {
+    let rr = |i: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: r.left + i, top: r.top + i, right: r.right - i, bottom: r.bottom - i },
+        radiusX: radio - i,
+        radiusY: radio - i,
+    };
+    let (a, b) = (Vector2 { X: r.left, Y: r.top }, Vector2 { X: r.left, Y: r.bottom });
+    unsafe {
+        if let Some(g) = linear(rt, a, b, &[(0.0, arriba), (1.0, abajo)]) {
+            rt.FillRoundedRectangle(&rr(0.0), &g);
+        }
+        if let Some(g) = linear(rt, a, b, &[(0.0, color(1.0, 1.0, 1.0, 0.28)), (0.5, color(1.0, 1.0, 1.0, 0.0)), (1.0, color(1.0, 1.0, 1.0, 0.0))]) {
+            rt.FillRoundedRectangle(&rr(0.0), &g);
+        }
+        if let Some(g) = linear(rt, a, b, &[(0.0, color(1.0, 1.0, 1.0, 0.70)), (0.5, color(1.0, 1.0, 1.0, 0.10)), (1.0, color(1.0, 1.0, 1.0, 0.25))]) {
+            rt.DrawRoundedRectangle(&rr(0.5 * s), &g, 1.0 * s, None);
+        }
     }
 }
 

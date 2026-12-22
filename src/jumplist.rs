@@ -59,13 +59,28 @@ fn item_from_shellitem(it: &IShellItem) -> Option<JItem> {
     }
 }
 
+/// Algunas apps no guardan el texto sino dónde está ("@C:\...\app.exe,-123"): se traduce.
+fn texto_recurso(t: String) -> String {
+    if !t.starts_with('@') {
+        return t;
+    }
+    let mut buf = [0u16; 512];
+    unsafe {
+        if windows::Win32::UI::Shell::SHLoadIndirectString(&HSTRING::from(t.as_str()), &mut buf, None).is_err() {
+            return String::new();
+        }
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    String::from_utf16_lossy(&buf[..n])
+}
+
 fn title_of(link: &IShellLinkW) -> String {
     unsafe {
         if let Ok(ps) = link.cast::<IPropertyStore>() {
             if let Ok(v) = ps.GetValue(&windows::Win32::Storage::EnhancedStorage::PKEY_Title) {
                 let t = v.to_string();
                 if !t.is_empty() {
-                    return t;
+                    return texto_recurso(t);
                 }
             }
         }
@@ -74,7 +89,7 @@ fn title_of(link: &IShellLinkW) -> String {
             let n = buf.iter().position(|c| *c == 0).unwrap_or(0);
             let t = String::from_utf16_lossy(&buf[..n]);
             if !t.is_empty() {
-                return t;
+                return texto_recurso(t);
             }
         }
         String::new()
@@ -123,7 +138,12 @@ fn automatic(aumid: &str, max: usize) -> Vec<JItem> {
     out
 }
 
-/// Una lista propia (.customDestinations-ms): (categoría, accesos). Las tareas se dejan fuera.
+/// Nombre de la sección de tareas (acciones de la app: ventana privada, nota nueva...).
+pub const TAREAS: &str = "Tareas";
+/// Cuántas tareas se enseñan como mucho.
+const MAX_TAREAS: usize = 5;
+
+/// Una lista propia (.customDestinations-ms): (categoría, accesos).
 fn parse_custom(data: &[u8]) -> Vec<(String, Vec<JItem>)> {
     let rd32 = |p: usize| data.get(p..p + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let mut out = Vec::new();
@@ -151,7 +171,7 @@ fn parse_custom(data: &[u8]) -> Vec<(String, Vec<JItem>)> {
             2 => {
                 let Some(n) = rd32(pos) else { break };
                 pos += 4;
-                (None, n) // tareas
+                (Some(TAREAS.to_string()), n)
             }
             _ => break,
         };
@@ -206,11 +226,11 @@ fn clsid_of(g: &[u8]) -> GUID {
 fn custom_for_exe(exe: &str) -> Vec<(String, Vec<JItem>)> {
     let dir = PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Recent\CustomDestinations");
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let exe_l = exe.to_lowercase();
+    let exe_l = crate::apps::sin_version(&exe.to_lowercase());
     for e in rd.flatten() {
         let Ok(data) = std::fs::read(e.path()) else { continue };
         let cats = parse_custom(&data);
-        if cats.iter().flat_map(|(_, v)| v).any(|i| i.file.to_lowercase() == exe_l) {
+        if cats.iter().flat_map(|(_, v)| v).any(|i| crate::apps::sin_version(&i.file.to_lowercase()) == exe_l) {
             return cats;
         }
     }
@@ -231,7 +251,7 @@ fn load_all_pins() -> Vec<(String, JItem)> {
             t.lines()
                 .filter_map(|l| {
                     let f: Vec<&str> = l.splitn(4, '\t').collect();
-                    (f.len() == 4).then(|| (f[0].to_string(), JItem { title: f[1].into(), file: f[2].into(), args: f[3].into() }))
+                    (f.len() == 4).then(|| (crate::apps::sin_version(f[0]), JItem { title: f[1].into(), file: f[2].into(), args: f[3].into() }))
                 })
                 .collect()
         })
@@ -254,10 +274,7 @@ pub fn toggle_pin(app: &str, item: &JItem) {
     let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
     let text: String = all.iter().map(|(a, i)| format!("{}\t{}\t{}\t{}\n", clean(a), clean(&i.title), clean(&i.file), clean(&i.args))).collect();
     let p = pins_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = std::fs::write(p, text);
+    crate::config::guardar_archivo(&p, &text);
 }
 
 /// Secciones del menú de una app: (título, elementos, fijado). Fijados primero; luego lo reciente
@@ -274,6 +291,8 @@ pub fn sections(app: &str, aumid: Option<&str>, exe: Option<&str>, max: usize) -
     if let Some(e) = exe {
         lists.extend(custom_for_exe(e));
     }
+    // Las tareas van al final, como en Windows, y no quitan sitio a lo reciente.
+    let (tareas, mut lists): (Vec<_>, Vec<_>) = lists.into_iter().partition(|(n, _)| n == TAREAS);
     if lists.is_empty() {
         if let Some(a) = aumid {
             let r = automatic(a, max);
@@ -292,6 +311,10 @@ pub fn sections(app: &str, aumid: Option<&str>, exe: Option<&str>, max: usize) -
             out.push((name, items, false));
         }
     }
+    let tareas: Vec<JItem> = tareas.into_iter().flat_map(|(_, v)| v).filter(|i| !keys.contains(&i.key())).take(MAX_TAREAS).collect();
+    if !tareas.is_empty() {
+        out.push((TAREAS.to_string(), tareas, false));
+    }
     out
 }
 
@@ -306,5 +329,25 @@ fn traducir(n: &str) -> String {
         "recently closed" => "Cerrado recientemente".into(),
         "tasks" => "Tareas".into(),
         _ => n.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listas_rotas_no_bloquean() {
+        assert!(parse_custom(&[]).is_empty());
+        assert!(parse_custom(&[2, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0]).is_empty());
+        // Categoría con un nombre más largo que el archivo.
+        assert!(parse_custom(&[2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 65, 0]).is_empty());
+    }
+
+    #[test]
+    fn nombres_en_espanol() {
+        assert_eq!(traducir("Recent Folders"), "Carpetas recientes");
+        assert_eq!(traducir("Tasks"), TAREAS);
+        assert_eq!(traducir("Más visitados"), "Más visitados");
     }
 }
