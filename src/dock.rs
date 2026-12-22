@@ -745,6 +745,7 @@ impl Dock {
     pub fn rehacer_pantallas(&mut self) {
         let mons = monitores();
         self.n_monitores = mons.len();
+        crate::linea::colocar(&mons, !self.modo_juego);
         // Pantalla elegida (0 = todas); si ya no está conectada, la principal.
         let elegida = |p: u8| if p as usize > mons.len() { 1 } else { p as usize };
         let (dp, ip) = (elegida(self.cfg.dock_pantalla), elegida(self.cfg.isla_pantalla));
@@ -1869,6 +1870,7 @@ impl Dock {
         let juego = fullscreen || self.juego_abierto();
         if juego != self.modo_juego {
             self.modo_juego = juego;
+            crate::linea::mostrar(!juego);
             if !juego {
                 // Al salir del juego: el aviso de versión nueva que se guardó.
                 self.repetir_aviso = true;

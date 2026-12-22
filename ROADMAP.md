@@ -58,7 +58,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 
 ### Qué mirar en pantalla
 
-1. **Cursor invisible**: minimizar una app en la segunda pantalla y traerla desde el dock.
+1. **Cursor**: con una ventana maximizada en la segunda pantalla, hacer clic en ella, mover el ratón y pasar de una pantalla a otra.
 2. Clic derecho en apps con y sin listas (Chrome, VS Code, Explorador, Discord).
 3. Isla: portapapeles con 8 textos, música con una ventana maximizada, sesión de Codex.
 4. Dock escondido: sale igual de rápido al llevar el ratón abajo, y la isla arriba.
@@ -66,7 +66,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 
 ## Pendiente (en orden)
 
-1. **Cursor invisible en la segunda pantalla**: hay un cambio por probar. Hipótesis: a la ventana se le daba el foco cuando aún estaba minimizada; ahora se restaura, se le deja activarse sola y solo se le da el foco si no lo toma (`focus` y `seguir_restauracion` en `src/apps.rs`). Si sigue fallando, `liquid-shell --cursor archivo.txt` apunta durante un minuto si el cursor está oculto, suprimido o sin dibujo y qué ventana tiene el foco; comparar con Alt+Tab y con liquid-shell cerrado. Lo que cuenta Jesus de la 0.2.8 (21 dic): el ratón sigue funcionando, pero no se ve. En su PC, Windows tiene activado «Ocultar el puntero al escribir» (pantallas a 180 y 144 Hz, AMD RX 9070 XT): sin comprobar si influye. Ya descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true).
+1. **Cursor congelado en la segunda pantalla**: por confirmar con unos días de uso. La foto de Jesus (22 dic) enseña dos flechas: la de la segunda pantalla se queda dibujada y quieta, y el ratón sigue funcionando sin verse allí. Hipótesis: el [fallo del controlador de AMD](https://github.com/GPUOpen-Drivers/AMD-Gfx-Drivers/issues/123) (desde la 26.9.2, también con RX 9070 XT) cuando una ventana ocupa la pantalla entera; al esconder la barra de Windows, una maximizada la ocupa, y en su segunda pantalla no había nada nuestro encima. Arreglo: una línea de 1 píxel casi invisible en cada pantalla (`src/linea.rs`). Con una línea de prueba le fue bien. No lo arregló darle el foco a la ventana después de restaurarla (0.2.9 y 0.2.10). Descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true). Un vídeo o juego a pantalla completa sigue expuesto al fallo de AMD: ahí la línea se esconde. Si vuelve, siguiente paso: actualizar el controlador o desactivar MPO, siempre preguntándole antes.
 2. **Menú de inicio propio**: hecho, falta que lo pruebe Jesus y ajustar lo que pida.
 3. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
 4. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).

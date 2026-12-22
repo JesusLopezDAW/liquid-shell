@@ -22,6 +22,7 @@ mod cursor;
 mod medidor;
 mod icons;
 mod jumplist;
+mod linea;
 mod media;
 mod menu;
 mod panel;
