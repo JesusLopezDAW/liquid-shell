@@ -1061,8 +1061,10 @@ impl Dock {
         self.clock = clock;
         self.recuperar_gpu();
         // Un panel cerrado no guarda su dibujo (varios MB): al abrirlo se pinta de nuevo entero.
+        // A la tarjeta gráfica no se le pide nada más: con `ClearResources` y `Trim`, el controlador de
+        // AMD se quedaba unos 2 MB en cada cierre y no los devolvía (medido el 22 de diciembre).
         if !self.panel.visible() && self.panel.glass.soltar() {
-            self.comp.soltar_memoria();
+            sysinfo::soltar_montones();
         }
         // Por si se perdió el aviso de cierre de alguna ventana: que no quede un icono fantasma.
         let antes = self.windows.len();

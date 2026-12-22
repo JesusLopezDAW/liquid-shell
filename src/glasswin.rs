@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice, IDXGIDevice3};
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, IDXGIDevice};
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositionGraphicsDeviceInterop, ICompositorDesktopInterop, ICompositorInterop,
 };
@@ -105,17 +105,6 @@ impl Comp {
     /// perdido y nada nuevo se pinta. La consulta es barata, vale para cada segundo.
     pub fn gpu_perdida(&self) -> bool {
         GPU_PERDIDA.get() || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
-    }
-
-    /// Direct2D, el controlador gráfico y los montones de Windows guardan para reutilizar la memoria
-    /// de lo último que se hizo: se les pide que la suelten. Solo al cerrar un panel; lo que haga
-    /// falta se vuelve a crear solo.
-    pub fn soltar_memoria(&self) {
-        unsafe { self.d2d.ClearResources(0) };
-        if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
-            unsafe { d.Trim() };
-        }
-        crate::sysinfo::soltar_montones();
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen
