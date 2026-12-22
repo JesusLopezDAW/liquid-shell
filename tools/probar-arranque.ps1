@@ -16,6 +16,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
+  public static void Teclas(params byte[] v) { foreach (var k in v) keybd_event(k, 0, 0, IntPtr.Zero); Array.Reverse(v); foreach (var k in v) keybd_event(k, 0, 2, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -135,6 +137,24 @@ if ($dock) {
             break
         }
     }
+}
+# Escritorios virtuales: con dos sale su botón, y pulsarlo pasa del segundo al primero.
+if ($env:GITHUB_ACTIONS) {
+    $clave = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops'
+    function Escritorio { $v = Get-ItemProperty $clave; ,@(($v.VirtualDesktopIDs.Length / 16), [Convert]::ToHexString($v.CurrentVirtualDesktop)) }
+    [W]::Teclas(0x5B, 0x11, 0x44); Start-Sleep 3
+    $antes = Escritorio
+    # Contando desde la derecha: reloj, bandeja, CPU y RAM, escritorios.
+    $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+    Mover ($dock.R - 66 - 44 * 3) ($dock.B - 28); Start-Sleep 1; Captura '5b-escritorios'
+    Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5c-escritorios-menu'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
+    Clic 2 4; Start-Sleep 2
+    $luego = Escritorio
+    "Escritorios: $($antes[0]); en uso $($antes[1]) y, tras pulsar, $($luego[1])"
+    if ($antes[0] -ne 2 -or $antes[1] -eq $luego[1]) { Captura 'fallo-escritorios'; throw 'el botón de escritorios no cambió de escritorio' }
+    [W]::Teclas(0x5B, 0x11, 0x27); Start-Sleep 1; [W]::Teclas(0x5B, 0x11, 0x73); Start-Sleep 2
+    Vivo 'escritorios'
 }
 "Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
 Vivo 'dock'

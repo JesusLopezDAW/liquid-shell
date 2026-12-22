@@ -142,6 +142,8 @@ pub struct Ajustes {
     pub atajo: bool,
     /// Al parar un archivo arrastrado sobre una carpeta, menú con sus subcarpetas.
     pub cascada: bool,
+    /// Con dos o más escritorios virtuales, su botón en el dock.
+    pub escritorios: bool,
     pub isla: bool,
     pub sistema: bool,
     pub claude: bool,
@@ -163,7 +165,7 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { inicio: true, inicio_propio: true, atajo: false, cascada: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
+        Self { inicio: true, inicio_propio: true, atajo: false, cascada: true, escritorios: true, isla: true, sistema: true, claude: true, productividad: false, isla_max: IslaMax::Esconder, isla_flotante: false, tema: Tema::Oscuro, animaciones: true, lupa: true, refresco: 2, dock_pantalla: 0, isla_pantalla: 0 }
     }
 }
 
@@ -203,6 +205,7 @@ fn leer_ajustes(text: &str) -> Ajustes {
             "inicio_propio" => a.inicio_propio = on,
             "atajo_inicio" => a.atajo = on,
             "cascada" => a.cascada = on,
+            "escritorios" => a.escritorios = on,
             "isla" => a.isla = on,
             "cpu_ram" => a.sistema = on,
             "claude" => a.claude = on,
@@ -240,11 +243,12 @@ pub fn save_ajustes(a: &Ajustes) {
 fn ajustes_txt(a: &Ajustes) -> String {
     let b = |x: bool| if x { "si" } else { "no" };
     format!(
-        "inicio={}\ninicio_propio={}\natajo_inicio={}\ncascada={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
+        "inicio={}\ninicio_propio={}\natajo_inicio={}\ncascada={}\nescritorios={}\nisla={}\nisla_forma={}\ncpu_ram={}\nclaude={}\nproductividad={}\nisla_maximizada={}\ntema={}\nanimaciones={}\nlupa={}\nrefresco={}\ndock_pantallas={}\nisla_pantallas={}\n",
         b(a.inicio),
         b(a.inicio_propio),
         b(a.atajo),
         b(a.cascada),
+        b(a.escritorios),
         b(a.isla),
         if a.isla_flotante { "flotante" } else { "integrada" },
         b(a.sistema),

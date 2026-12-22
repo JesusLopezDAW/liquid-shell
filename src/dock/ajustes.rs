@@ -25,6 +25,7 @@ pub enum Opt {
     InicioPropio,
     Atajo,
     Cascada,
+    Escritorios,
     Isla,
     Sistema,
     Claude,
@@ -56,7 +57,7 @@ const ROW_H: f32 = 40.0;
 const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
 
-const H_ELEMENTOS: f32 = TITLE_H + 8.0 * ROW_H + 8.0;
+const H_ELEMENTOS: f32 = TITLE_H + 9.0 * ROW_H + 8.0;
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
@@ -223,7 +224,7 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::Cascada, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
+        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
         opts.extend((0..self.cuentas.len().min(255)).map(|i| Opt::Cuenta(i as u8)));
         for o in opts {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
@@ -262,6 +263,7 @@ impl Dock {
             Opt::InicioPropio => self.cfg.inicio_propio,
             Opt::Atajo => self.cfg.atajo,
             Opt::Cascada => self.cfg.cascada,
+            Opt::Escritorios => self.cfg.escritorios,
             Opt::Isla => self.cfg.isla,
             Opt::Sistema => self.cfg.sistema,
             Opt::Claude => self.cfg.claude,
@@ -287,6 +289,7 @@ impl Dock {
                     Opt::InicioPropio => self.cfg.inicio_propio = !self.cfg.inicio_propio,
                     Opt::Atajo => self.cfg.atajo = !self.cfg.atajo,
                     Opt::Cascada => self.cfg.cascada = !self.cfg.cascada,
+                    Opt::Escritorios => self.cfg.escritorios = !self.cfg.escritorios,
                     Opt::Isla => self.cfg.isla = !self.cfg.isla,
                     Opt::Sistema => self.cfg.sistema = !self.cfg.sistema,
                     Opt::Claude => self.cfg.claude = !self.cfg.claude,
@@ -423,6 +426,7 @@ impl Dock {
                 (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),
                 (Opt::Atajo, '\u{E765}', 0x5E5CE6, "Atajo Alt + Espacio", atajo),
                 (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una"),
+                (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más"),
                 (Opt::Isla, '\u{E7F4}', 0xBF5AF2, "Dynamic Island", "Música, Claude y avisos arriba"),
                 (Opt::Sistema, '\u{E9D9}', 0x0A84FF, "CPU y RAM", "Anillos de uso en el dock"),
                 (Opt::Claude, '\u{E8BD}', 0xD97757, "Claude", "Uso, límites y sesiones"),

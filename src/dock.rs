@@ -98,6 +98,8 @@ pub enum Kind {
     Actualizar,
     Media,
     Tray,
+    /// Escritorios virtuales, si hay más de uno: pulsar pasa al siguiente.
+    Escritorios,
 }
 
 /// Qué muestra el panel emergente.
@@ -414,6 +416,8 @@ pub struct Dock {
     ini: inicio::Inicio,
     /// Actualizaciones: estado que comparte el hilo de GitHub, copia local y última versión avisada.
     pub act_shared: crate::actualizar::Shared,
+    pub esc_shared: crate::escritorios::Shared,
+    escritorios: crate::escritorios::Escritorios,
     act: crate::actualizar::Estado,
     act_avisada: String,
     /// Bandeja: iconos que se están yendo (dueño, uid, avance) y la lista que queda al acabar.
@@ -559,6 +563,8 @@ impl Dock {
             menu_app: String::new(),
             menu_x: 0,
             act_shared: Default::default(),
+            esc_shared: Default::default(),
+            escritorios: Default::default(),
             act: Default::default(),
             act_avisada: String::new(),
             tray_saliendo: Vec::new(),
@@ -684,6 +690,16 @@ impl Dock {
         self.usar_panel();
         self.claude_updated();
         self.en_otras(|d| d.island_data_changed());
+    }
+
+    /// Cambió el escritorio virtual, o hay uno más o uno menos.
+    pub fn escritorios_cambiaron(&mut self) {
+        let antes = self.escritorios.nombres.len();
+        self.escritorios = self.esc_shared.lock().map(|g| g.clone()).unwrap_or_default();
+        if (antes > 1) != (self.escritorios.nombres.len() > 1) {
+            self.rebuild_items();
+        }
+        self.invalidate_todas();
     }
 
     pub fn media_updated_todas(&mut self) {
@@ -1158,6 +1174,9 @@ impl Dock {
             prod_start = prod_start.map(|s| s + 1);
         }
         self.prod = prod_start.map(|s| (s, items.len()));
+        if self.cfg.escritorios && self.escritorios.nombres.len() > 1 {
+            items.push(Item::widget(Kind::Escritorios));
+        }
         if self.cfg.sistema {
             items.push(Item::widget(Kind::System));
         }
@@ -1614,6 +1633,10 @@ impl Dock {
                 }
                 None => String::new(),
             },
+            Kind::Escritorios => {
+                let e = &self.escritorios;
+                format!("{} · {} de {}\nPulsa para ir a {}", e.nombre(e.actual), e.actual + 1, e.nombres.len(), e.nombre(e.siguiente()))
+            }
             Kind::Tray => {
                 let n = self.tray.len();
                 format!("Centro de control · {n} {} en segundo plano", if n == 1 { "app" } else { "apps" })
@@ -1733,6 +1756,7 @@ impl Dock {
             // La tecla Windows abre y cierra el menú Inicio.
             Kind::Inicio => return apps::hotkey(&[VK_LWIN]),
             Kind::System => return apps::launch("taskmgr.exe"),
+            Kind::Escritorios => return crate::escritorios::ir(self.escritorios.actual, self.escritorios.siguiente()),
             // Win+N abre y cierra el calendario y las notificaciones: pulsar otra vez el reloj lo cierra.
             Kind::Clock => return apps::hotkey(&[VK_LWIN, VK_N]),
             Kind::Actualizar => return self.settings_action(Hit::Actualizar),
@@ -2243,6 +2267,7 @@ impl Dock {
                     }
                     Kind::Inicio => self.draw_inicio(&rt, &brush, rect, k),
                     Kind::System => self.draw_system(&rt, &brush, rect, k),
+                    Kind::Escritorios => self.draw_escritorios(&rt, &brush, rect, k),
                     Kind::Clock => self.draw_clock(&rt, &brush, rect, k),
                     Kind::Actualizar => self.draw_actualizar(&rt, &brush, rect, k),
                     Kind::Media => self.draw_media_tile(&dc, &brush, rect, k),
@@ -2368,6 +2393,31 @@ impl Dock {
         let fill = |p: f32| if p >= 85.0 { hex(0xFF6B6B, 1.0) } else { ink(0.95) };
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, outer, w, self.cpu_pct, track, fill(self.cpu_pct));
         gfx::ring(&self.d2d, rt, brush, self.stroke.as_ref(), c, inner, w, self.ram.pct, track, fill(self.ram.pct));
+    }
+
+    /// Escritorios virtuales: el número del que está en uso y, debajo, un punto por cada uno.
+    fn draw_escritorios(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, r: D2D_RECT_F, k: f32) {
+        let s = self.scale_dpi * k;
+        let (n, actual) = (self.escritorios.nombres.len(), self.escritorios.actual);
+        unsafe {
+            brush.SetColor(&ink(0.12));
+            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 9.0 * s, radiusY: 9.0 * s }, brush);
+        }
+        // Con más de cinco no caben los puntos: solo el número, centrado.
+        let puntos = n <= 5;
+        let tr = D2D_RECT_F { bottom: r.bottom - if puntos { 9.0 * s } else { 0.0 }, ..r };
+        self.label(rt, brush, &(actual + 1).to_string(), tr, 15.0 * k, 700, DWRITE_TEXT_ALIGNMENT_CENTER, ink(1.0));
+        if puntos {
+            let paso = 6.0 * s;
+            let x0 = (r.left + r.right) / 2.0 - paso * (n as f32 - 1.0) / 2.0;
+            for i in 0..n {
+                let p = Vector2 { X: x0 + i as f32 * paso, Y: r.bottom - 7.0 * s };
+                unsafe {
+                    brush.SetColor(&ink(if i == actual { 1.0 } else { 0.35 }));
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: 1.75 * s, radiusY: 1.75 * s }, brush);
+                }
+            }
+        }
     }
 
     /// Botón de actualizar: una losa de cristal como la de la bandeja, con la flecha de descarga
@@ -3859,6 +3909,10 @@ const CMD_MEDIA_OPEN: usize = 63;
 const CMD_TRAY_PANEL: usize = 64;
 const CMD_QUICK: usize = 65;
 const CMD_SETTINGS: usize = 66;
+const CMD_ESC_NUEVO: usize = 67;
+const CMD_ESC_CERRAR: usize = 68;
+const CMD_ESC_TODOS: usize = 69;
+const CMD_ESC: usize = 70; // + índice de escritorio (hasta 20)
 const CMD_JUMP: usize = 200; // + índice en la lista de accesos (hasta 40)
 pub const CMD_QUIT: usize = 99;
 
@@ -3888,6 +3942,9 @@ impl Dock {
                 CMD_MEDIA_PREV => '\u{E892}',
                 CMD_MEDIA_OPEN => '\u{E8A7}',
                 CMD_TRAY_PANEL => '\u{E71D}',
+                CMD_ESC_NUEVO => '\u{E710}',
+                CMD_ESC_CERRAR => '\u{E711}',
+                CMD_ESC_TODOS => '\u{E7C4}',
                 CMD_QUIT => '\u{E7E8}',
                 _ => '\u{E713}',
             };
@@ -3974,6 +4031,16 @@ impl Dock {
                     e.push(item(CMD_MEDIA_OPEN, &format!("Abrir {app}")));
                 }
             }
+            Kind::Escritorios => {
+                e.push(Entry::Header("Escritorios".into()));
+                for k in 0..self.escritorios.nombres.len().min(20) {
+                    e.push(Entry::Item { id: CMD_ESC + k, label: self.escritorios.nombre(k), check: k == self.escritorios.actual, danger: false, glyph: Some('\u{E7F4}') });
+                }
+                e.push(Entry::Separator);
+                e.push(item(CMD_ESC_TODOS, "Ver todos"));
+                e.push(item(CMD_ESC_NUEVO, "Escritorio nuevo"));
+                e.push(item(CMD_ESC_CERRAR, "Cerrar este (sus ventanas pasan a otro)"));
+            }
             Kind::Tray => {
                 e.push(Entry::Header("Bandeja del sistema".into()));
                 e.push(item(CMD_TRAY_PANEL, "Ver iconos"));
@@ -4035,6 +4102,10 @@ impl Dock {
             }
             return false;
         }
+        if (CMD_ESC..CMD_ESC + 20).contains(&id) {
+            crate::escritorios::ir(self.escritorios.actual, id - CMD_ESC);
+            return false;
+        }
         let clave = self.menu_target.take();
         let Some(i) = clave.and_then(|k| self.items.iter().position(|it| item_key(it) == k)) else { return id == CMD_QUIT };
         match id {
@@ -4045,6 +4116,9 @@ impl Dock {
             CMD_MEDIA_PREV => media::command(media::Cmd::Prev),
             CMD_MEDIA_OPEN => self.open_media_app(),
             CMD_TRAY_PANEL => self.open_panel(PanelKind::Tray, i),
+            CMD_ESC_NUEVO => crate::escritorios::nuevo(),
+            CMD_ESC_CERRAR => crate::escritorios::cerrar(),
+            CMD_ESC_TODOS => crate::escritorios::ver_todos(),
             CMD_QUICK => apps::hotkey(&[VK_LWIN, VK_A]),
             CMD_SETTINGS => self.open_settings(i),
             CMD_CLAUDE_WEB => apps::launch(url_uso(self.items[i].acct.as_deref())),

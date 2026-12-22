@@ -13,6 +13,7 @@ mod campo;
 mod cascada;
 mod claude;
 mod dock;
+mod escritorios;
 mod gfx;
 mod glasswin;
 mod config;
@@ -160,6 +161,7 @@ fn no_perder(msg: u32) -> bool {
             | actualizar::WM_ACTUALIZACION
             | control::WM_CONTROL
             | tray::WM_TRAY
+            | escritorios::WM_ESCRITORIOS
             | panel::WM_PANEL_MOUSE
             | panel::WM_PANEL_TECLA
             | dock::WM_INICIO
@@ -343,6 +345,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     d.usar_panel();
                     d.control_updated()
                 });
+                LRESULT(0)
+            }
+            escritorios::WM_ESCRITORIOS => {
+                with_dock(|d| d.escritorios_cambiaron());
                 LRESULT(0)
             }
             tray::WM_TRAY => {
@@ -673,6 +679,9 @@ fn main() -> windows::core::Result<()> {
         // Versiones nuevas en GitHub (una consulta al minuto de arrancar y luego cada 6 h).
         if let Some(act) = with_dock(|d| d.act_shared.clone()) {
             actualizar::spawn(hwnd, act);
+        }
+        if let Some(e) = with_dock(|d| d.esc_shared.clone()) {
+            escritorios::spawn(hwnd, e);
         }
         with_dock(|d| {
             d.layout();
