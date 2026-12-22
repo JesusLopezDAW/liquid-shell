@@ -84,12 +84,12 @@ fn nombre_de(id: &[u8; 16]) -> String {
 
 /// Posición del escritorio en uso dentro de la lista (16 bytes por escritorio).
 fn posicion(ids: &[u8], actual: &[u8]) -> usize {
-    ids.chunks_exact(16).position(|x| x == actual).unwrap_or(0)
+    ids.as_chunks::<16>().0.iter().position(|x| x == actual).unwrap_or(0)
 }
 
 fn leer() -> Escritorios {
     let ids = binario(w!("VirtualDesktopIDs"));
-    let nombres = ids.chunks_exact(16).filter_map(|c| c.try_into().ok()).map(|c| nombre_de(&c)).collect();
+    let nombres = ids.as_chunks::<16>().0.iter().map(nombre_de).collect();
     Escritorios { nombres, actual: posicion(&ids, &binario(w!("CurrentVirtualDesktop"))) }
 }
 

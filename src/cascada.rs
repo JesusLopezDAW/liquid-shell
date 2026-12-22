@@ -313,8 +313,12 @@ fn carpeta_abierta(ventana: HWND) -> Option<PathBuf> {
             apuntar(&format!("  pestaña {i}: {:?}", suya.as_ref().map(|h| Some(*h) == pestana || *h == ventana).map_err(|e| e.code().0)));
             let vale = match suya {
                 Ok(h) => Some(h) == pestana || h == ventana,
-                // Sin respuesta solo se sabe cuál es si no hay más pestañas.
-                Err(_) => FindWindowExW(Some(ventana), pestana, w!("ShellTabWindowClass"), None).is_err(),
+                // Durante un arrastre el Explorador no contesta a esto: con varias pestañas, la activa
+                // es la que se llama igual.
+                Err(_) => {
+                    FindWindowExW(Some(ventana), pestana, w!("ShellTabWindowClass"), None).is_err()
+                        || pestana.is_some_and(|h| w.LocationName().is_ok_and(|n| n == crate::apps::window_title(h)))
+                }
             };
             if !vale {
                 continue;
@@ -486,6 +490,16 @@ fn situar(ancla: RECT, w: i32, h: i32, zona: RECT, a_la_izquierda: bool, margen:
     let izquierda = if a_la_izquierda { cabe_izq || !cabe_der } else { !cabe_der && cabe_izq };
     let x = gfx::acotar(if izquierda { izq } else { der }, zona.left, zona.right - w);
     (x, gfx::acotar(ancla.top - margen, zona.top, zona.bottom - h), izquierda)
+}
+
+/// En la vista de detalles la carpeta es una fila de lado a lado: el menú sale junto al ratón, no en
+/// la otra punta de la ventana.
+fn junto_al_raton(caja: RECT, p: POINT, s: f32) -> RECT {
+    if (caja.right - caja.left) as f32 <= 240.0 * s {
+        return caja;
+    }
+    let hueco = (48.0 * s) as i32;
+    RECT { left: caja.left.max(p.x - hueco), right: caja.right.min(p.x + hueco), ..caja }
 }
 
 fn zona_y_escala(p: POINT) -> (RECT, f32) {
@@ -665,7 +679,7 @@ impl Estado {
                     if otra && dentro(&caja, cursor()) {
                         self.cerrar_desde(0);
                         self.raiz = Some((ruta.clone(), caja));
-                        self.pedir(ruta, caja, None);
+                        self.pedir(ruta, junto_al_raton(caja, cursor(), zona_y_escala(cursor()).1), None);
                     }
                 }
                 Respuesta::Lista { de, filas } => {
@@ -1020,6 +1034,10 @@ mod tests {
         // Sigue hacia la izquierda mientras quepa y luego vuelve.
         assert_eq!(situar(caja(700, 80, 900, 200), 200, 150, zona, true, 6), (500, 74, true));
         assert_eq!(situar(caja(100, 80, 300, 200), 200, 150, zona, true, 6), (300, 74, false));
+        // Una fila ancha se queda en un trozo alrededor del ratón; un icono, como está.
+        let p = POINT { x: 300, y: 60 };
+        assert_eq!(junto_al_raton(caja(100, 50, 900, 74), p, 1.0), caja(252, 50, 348, 74));
+        assert_eq!(junto_al_raton(caja(280, 20, 360, 100), p, 1.0), caja(280, 20, 360, 100));
         // Abajo del todo sube lo justo.
         assert_eq!(situar(caja(10, 650, 90, 700), 200, 150, zona, false, 6).1, 550);
     }
