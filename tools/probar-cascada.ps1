@@ -119,6 +119,7 @@ $mesa = [Environment]::GetFolderPath('Desktop')
 $casa = Join-Path $env:TEMP 'cascada-prueba'
 foreach ($d in "$mesa\Clientes\2025", "$mesa\Clientes\2026\Facturas", "$mesa\Clientes\2026\Fotos", "$mesa\Clientes\Archivo", "$casa\Destino\Dentro") { New-Item -ItemType Directory -Force $d | Out-Null }
 Set-Content "$mesa\Factura.txt" 'prueba'; Set-Content "$casa\nota.txt" 'prueba'
+if ($env:GITHUB_ACTIONS) { Get-Process liquid-shell -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
 try {
     Start-Sleep 5

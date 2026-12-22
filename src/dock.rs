@@ -4095,7 +4095,7 @@ impl Dock {
                 e.push(Entry::Separator);
                 e.push(item(CMD_ESC_TODOS, "Ver todos"));
                 e.push(item(CMD_ESC_NUEVO, "Escritorio nuevo"));
-                e.push(item(CMD_ESC_CERRAR, "Cerrar este (sus ventanas pasan a otro)"));
+                e.push(item(CMD_ESC_CERRAR, "Cerrar este escritorio"));
             }
             Kind::Tray => {
                 e.push(Entry::Header("Bandeja del sistema".into()));

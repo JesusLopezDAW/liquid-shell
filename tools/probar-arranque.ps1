@@ -17,7 +17,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
-  public static void Teclas(params byte[] v) { foreach (var k in v) keybd_event(k, 0, 0, IntPtr.Zero); Array.Reverse(v); foreach (var k in v) keybd_event(k, 0, 2, IntPtr.Zero); }
+  static uint Ext(byte k) { return k >= 0x21 && k <= 0x28 ? 1u : 0u; } // las flechas son teclas extendidas
+  public static void Teclas(params byte[] v) { foreach (var k in v) keybd_event(k, 0, Ext(k), IntPtr.Zero); Array.Reverse(v); foreach (var k in v) keybd_event(k, 0, Ext(k) | 2, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
