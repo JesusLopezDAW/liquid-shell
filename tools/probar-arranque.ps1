@@ -138,6 +138,16 @@ if ($dock) {
         $luego = (New-Object -ComObject Shell.Application).Windows()
         if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -or $luego.Count -le $antes) { Captura 'fallo-win-e'; throw 'Win + E ya no abre el Explorador' }
         $luego | ForEach-Object { $_.Quit() }; Start-Sleep 1
+        # Win + 3: la tercera app del dock es la de prueba (tras el Explorador y Edge). Si no está
+        # delante la trae; si lo está, la minimiza.
+        foreach ($minimizada in $true, $false) {
+            foreach ($vez in 1..2) {
+                [W]::Teclas(0x5B, 0x33); Start-Sleep 2
+                if ([W]::IsIconic($app) -eq $minimizada) { break }
+            }
+            "Win + 3: minimizada = $([W]::IsIconic($app))"
+            if ([W]::IsIconic($app) -ne $minimizada) { Captura 'fallo-win-numero'; throw "Win + número: la app tenía que quedar minimizada = $minimizada" }
+        }
         [W]::SetForegroundWindow($app) | Out-Null
         if ([W]::GetAsyncKeyState(0x5B) -lt 0) { throw 'la tecla Windows se ha quedado pulsada' }
     }

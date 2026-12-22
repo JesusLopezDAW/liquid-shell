@@ -66,6 +66,8 @@ pub const TIMER_CASCADA: usize = 14;
 const ATAJO_INICIO: i32 = 1;
 /// La tecla Windows sola (ver `tecla_win`).
 const ATAJO_WIN: i32 = 2;
+/// Win + 1; hasta Win + 9 van seguidos.
+const ATAJO_APP: i32 = 11;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
@@ -839,12 +841,30 @@ impl Dock {
             let _ = UnregisterHotKey(h, ATAJO_WIN);
             let quiere = self.cfg.tecla_win && self.cfg.inicio && self.cfg.inicio_propio && !self.modo_juego;
             self.win_ocupada = quiere && RegisterHotKey(h, ATAJO_WIN, MOD_WIN | MOD_NOREPEAT, crate::tecla_win::TECLA.0 as u32).is_err();
-            crate::tecla_win::poner(quiere && !self.win_ocupada);
+            let mut numeros = quiere;
+            for (id, vk) in (ATAJO_APP..).zip(crate::tecla_win::NUMEROS) {
+                let _ = UnregisterHotKey(h, id);
+                numeros = numeros && RegisterHotKey(h, id, MOD_WIN | MOD_NOREPEAT, vk as u32).is_ok();
+            }
+            crate::tecla_win::poner(quiere && !self.win_ocupada, numeros);
+        }
+    }
+
+    /// Ha llegado uno de los atajos de `registrar_atajo`.
+    pub fn atajo(&mut self, id: i32) {
+        if id < ATAJO_APP {
+            return self.atajo_inicio();
+        }
+        // Win + número: abre, trae o minimiza esa app, como en la barra de Windows.
+        let n = (id - ATAJO_APP) as usize;
+        if let Some(i) = self.items.iter().enumerate().filter(|(_, it)| it.kind == Kind::App).map(|(i, _)| i).nth(n) {
+            self.usar(0);
+            self.activate(i);
         }
     }
 
     /// Alt+Espacio o la tecla Windows: menú de inicio en la pantalla donde está el ratón (si tiene dock).
-    pub fn atajo_inicio(&mut self) {
+    fn atajo_inicio(&mut self) {
         if !self.panel.visible() {
             let mut p = POINT::default();
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };

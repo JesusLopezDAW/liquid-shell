@@ -443,7 +443,7 @@ impl Dock {
             let mut cy = y;
             let rc = self.card(&rt, &brush, lx, cy, cw, H_ELEMENTOS, "Elementos", None);
             let atajo = if self.atajo_ocupado { "Lo está usando otro programa" } else { "También abre este menú" };
-            let win = if self.win_ocupada { "Lo está usando otro programa" } else { "Pulsada sola, abre este menú" };
+            let win = if self.win_ocupada { "Lo está usando otro programa" } else { "Abre este menú; con 1 a 9, una app" };
             let rows = [
                 (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock"),
                 (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),

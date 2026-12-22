@@ -1,4 +1,5 @@
-//! La tecla Windows, pulsada sola, abre nuestro menú de inicio en vez del de Windows.
+//! La tecla Windows, pulsada sola, abre nuestro menú de inicio en vez del de Windows, y con un
+//! número del 1 al 9 va a esa app de nuestro dock (Windows iría a la de su barra, que está escondida).
 //!
 //! Windows no deja pedir esa tecla como atajo: hay que verla pasar (`WH_KEYBOARD_LL`). Del resto del
 //! teclado solo se mira si se ha pulsado algo entre medias, para que Win + E, Win + D y las demás
@@ -8,10 +9,12 @@
 //! - Al soltarla sola, se cambia ese «soltar» por Win + una tecla que no existe + soltar. Así Windows
 //!   ve una combinación y no abre su menú, y esa combinación es el atajo que tenemos pedido
 //!   (`RegisterHotKey`): avisa al dock y le deja ponerse delante para escribir en el buscador.
+//! - Win + número se cambia igual, por Win + otra tecla que no existe.
 //! - Con un juego delante se quita del todo: algunos antitrampas no quieren a nadie en el teclado.
 
 use std::cell::Cell;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -28,6 +31,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Tecla sin asignar en ningún teclado: con Win, es el atajo que recibe el dock.
 pub const TECLA: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// Las nueve que hacen de Win + 1 a Win + 9, también sin asignar.
+pub const NUMEROS: std::ops::RangeInclusive<u16> = 0x97..=0x9F;
+/// ¿Se han podido pedir esos nueve atajos? Si no, los números siguen siendo de Windows.
+static CON_NUMEROS: AtomicBool = AtomicBool::new(false);
 /// Marca de las teclas que pulsa liquid-shell: esas pasan sin mirarlas.
 pub const NUESTRA: usize = 0x4C53_4857;
 
@@ -38,6 +45,8 @@ struct Pulsacion {
     sola: bool,
     /// Última vez que llegó su «bajar» (mantenida, se repite).
     ultima: Option<Instant>,
+    /// Número que se ha quedado para nosotros y sigue pulsado: mantenido, se repite.
+    numero: Option<u16>,
 }
 
 impl Pulsacion {
@@ -57,12 +66,31 @@ impl Pulsacion {
 
     /// Al soltarla: ¿se pulsó sola?
     fn sube(&mut self) -> bool {
-        std::mem::take(self).sola
+        let sola = self.sola;
+        *self = Self { numero: self.numero, ..Self::default() };
+        sola
+    }
+
+    /// Pasa la tecla de un número. `win`: con la tecla Windows y nada más. Devuelve si es para
+    /// nosotros y si hay que avisar al dock (solo la primera vez, no mientras se repite).
+    fn numero(&mut self, vk: u16, baja: bool, win: bool) -> (bool, bool) {
+        let seguia = self.numero == Some(vk);
+        if !baja {
+            if seguia {
+                self.numero = None;
+            }
+            return (seguia, false);
+        }
+        if seguia || !win {
+            return (seguia, false);
+        }
+        self.numero = Some(vk);
+        (true, true)
     }
 }
 
 thread_local! {
-    static PULSACION: Cell<Pulsacion> = const { Cell::new(Pulsacion { sola: false, ultima: None }) };
+    static PULSACION: Cell<Pulsacion> = const { Cell::new(Pulsacion { sola: false, ultima: None, numero: None }) };
 }
 
 fn pulsada(k: VIRTUAL_KEY) -> bool {
@@ -93,6 +121,19 @@ fn ver(vk: VIRTUAL_KEY, baja: bool) -> bool {
         if baja {
             p.otra();
         }
+        if (0x31..=0x39).contains(&vk.0) {
+            let win = baja
+                && CON_NUMEROS.load(Ordering::Relaxed)
+                && (pulsada(VK_LWIN) || pulsada(VK_RWIN))
+                && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(pulsada);
+            let (nuestro, avisar) = p.numero(vk.0, baja, win);
+            quitar = nuestro;
+            if avisar {
+                let falsa = VIRTUAL_KEY(NUMEROS.start() + vk.0 - 0x31);
+                let teclas = [tecla(falsa, KEYBD_EVENT_FLAGS(0)), tecla(falsa, KEYEVENTF_KEYUP)];
+                unsafe { SendInput(&teclas, size_of::<INPUT>() as i32) };
+            }
+        }
     } else if baja {
         p.baja(pulsada(vk), [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(pulsada), Instant::now());
     } else if p.sube() {
@@ -107,8 +148,9 @@ fn ver(vk: VIRTUAL_KEY, baja: bool) -> bool {
 /// Hilo que mira el teclado, si está en marcha.
 static HILO: Mutex<Option<u32>> = Mutex::new(None);
 
-/// Empieza o deja de mirar la tecla Windows.
-pub fn poner(on: bool) {
+/// Empieza o deja de mirar la tecla Windows, y con `numeros` también Win + 1 a 9.
+pub fn poner(on: bool, numeros: bool) {
+    CON_NUMEROS.store(numeros, Ordering::Relaxed);
     let Ok(mut hilo) = HILO.lock() else { return };
     if on == hilo.is_some() {
         return;
@@ -158,5 +200,18 @@ mod tests {
         p.otra();
         p.baja(true, false, t + Duration::from_secs(5));
         assert!(p.sube());
+    }
+
+    #[test]
+    fn win_y_un_numero_avisa_una_vez() {
+        let mut p = Pulsacion::default();
+        assert_eq!(p.numero(0x31, true, true), (true, true));
+        // Mantenida se repite, y se suelta Windows antes que el número.
+        assert_eq!(p.numero(0x31, true, true), (true, false));
+        p.sube();
+        assert_eq!(p.numero(0x31, false, false), (true, false));
+        // Escribir un número sin la tecla Windows.
+        assert_eq!(p.numero(0x32, true, false), (false, false));
+        assert_eq!(p.numero(0x32, false, false), (false, false));
     }
 }

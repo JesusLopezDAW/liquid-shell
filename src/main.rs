@@ -501,7 +501,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 LRESULT(0)
             }
             WM_HOTKEY => {
-                with_dock(|d| d.atajo_inicio());
+                with_dock(|d| d.atajo(wp.0 as i32));
                 LRESULT(0)
             }
             WM_OPEN_SETTINGS => {
