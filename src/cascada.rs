@@ -36,7 +36,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows::Win32::UI::Shell::{BHID_SFUIObject, CLSID_DragDropHelper, IDropTargetHelper, IShellItem, SHCreateItemFromParsingName, SHCreateThreadRef};
+use windows::Win32::UI::Shell::{BHID_SFUIObject, CLSID_DragDropHelper, IDropTargetHelper, IShellItem, SHCreateItemFromParsingName, SHCreateThreadRef, SHSetThreadRef};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, IUnknown, Interface, PCWSTR, Ref, implement, w};
 
@@ -418,7 +418,8 @@ thread_local! {
     static ESTADO: RefCell<Option<Estado>> = const { RefCell::new(None) };
     static SUELTA: RefCell<Suelta> = RefCell::new(Suelta::default());
     static SOLTANDO: Cell<bool> = const { Cell::new(false) };
-    static SOLTADO: Cell<bool> = const { Cell::new(false) };
+    /// Cuándo se soltó el archivo en una carpeta.
+    static SOLTADO: Cell<Option<Instant>> = const { Cell::new(None) };
     static SIN_BOTON: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -811,7 +812,7 @@ impl IDropTarget_Impl for Destino_Impl {
             }
         };
         SOLTANDO.set(false);
-        SOLTADO.set(true);
+        SOLTADO.set(Some(Instant::now()));
         r
     }
 }
@@ -822,6 +823,10 @@ impl IDropTarget_Impl for Destino_Impl {
 
 /// Copias en marcha del Explorador que aún usan este proceso (ver `SHCreateThreadRef`).
 static EN_USO: AtomicI32 = AtomicI32::new(0);
+/// Las que hay sin ninguna copia: las nuestras.
+static PROPIAS: AtomicI32 = AtomicI32::new(0);
+/// Tras soltar, lo que se espera como poco: la copia empieza en otro hilo un momento después.
+const ESPERA_COPIA: Duration = Duration::from_secs(3);
 
 windows::core::link!("shcore.dll" "system" fn SetProcessReference(punk: *mut c_void));
 
@@ -839,10 +844,9 @@ fn tic() {
     if SOLTANDO.get() {
         return;
     }
-    // La referencia propia cuenta como una: si queda solo esa, no hay copias en marcha.
-    let libre = EN_USO.load(Ordering::SeqCst) <= 1;
+    let libre = EN_USO.load(Ordering::SeqCst) <= PROPIAS.load(Ordering::SeqCst) && SOLTADO.get().is_none_or(|t| t.elapsed() >= ESPERA_COPIA);
     let escape = unsafe { GetAsyncKeyState(0x1B) } < 0;
-    if SOLTADO.get() || escape {
+    if SOLTADO.get().is_some() || escape {
         ESTADO.with(|e| {
             if let Ok(mut e) = e.try_borrow_mut() {
                 e.iter_mut().for_each(|e| e.cerrar_desde(0));
@@ -881,8 +885,12 @@ pub fn ayudante(inicio: POINT) -> windows::core::Result<()> {
         let mut propia: Option<IUnknown> = None;
         SHCreateThreadRef(EN_USO.as_ptr(), &mut propia)?;
         if let Some(p) = &propia {
+            // El Explorador pide una u otra según lo que copie; sin la del hilo, el proceso se cerraba
+            // antes de que el archivo llegara a moverse.
             SetProcessReference(p.as_raw());
+            SHSetThreadRef(p)?;
         }
+        PROPIAS.store(EN_USO.load(Ordering::SeqCst), Ordering::SeqCst);
         let cfg = crate::config::load_ajustes();
         gfx::set_light(match cfg.tema {
             crate::config::Tema::Claro => true,

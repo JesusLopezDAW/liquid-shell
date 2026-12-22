@@ -167,7 +167,7 @@ try {
     if (-not $sale) { throw 'al parar el arrastre sobre el dock no salió la ventana del Explorador' }
 
     # El ayudante se cierra solo y el dock sigue en pie.
-    Start-Sleep 2
+    Start-Sleep 5
     $quedan = @(Get-Process liquid-shell -ErrorAction SilentlyContinue)
     if ($quedan.Count -ne 1 -or $quedan[0].Id -ne $p.Id) { throw "quedan $($quedan.Count) procesos de liquid-shell" }
     'Carpetas en cascada: bien en el escritorio y en el Explorador'
