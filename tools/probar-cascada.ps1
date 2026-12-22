@@ -8,20 +8,35 @@ $Exe = (Resolve-Path $Exe).Path
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @"
 using System; using System.Drawing; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
-// Lo justo de IAccessible, en el orden de su tabla (los huecos son funciones que no se usan).
-[ComImport, Guid("618736E0-3C3D-11CF-810C-00AA00389B71"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
-public interface IAcc {
-  void H0(); int accChildCount { get; } void H1();
-  [return: MarshalAs(UnmanagedType.BStr)] string accName([In, MarshalAs(UnmanagedType.Struct)] object hijo);
-  void H2(); void H3(); void H4(); void H5(); void H6(); void H7(); void H8(); void H9(); void H10(); void H11(); void H12();
-  void accLocation(out int x, out int y, out int w, out int h, [In, MarshalAs(UnmanagedType.Struct)] object hijo);
-}
 public class C {
-  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid g, [MarshalAs(UnmanagedType.Interface)] out IAcc a);
-  // Iconos del escritorio. Los elementos de una lista clásica no salen por la automatización de .NET.
-  public static Dictionary<string, Rectangle> Escritorio() { var v = new Dictionary<string, Rectangle>(); var g = typeof(IAcc).GUID; IAcc a;
-    if (AccessibleObjectFromWindow(Iconos(), 0xFFFFFFFC, ref g, out a) != 0 || a == null) return v;
-    for (int i = 1; i <= a.accChildCount; i++) { int x, y, w, h; a.accLocation(out x, out y, out w, out h, i); v[a.accName(i) ?? ""] = new Rectangle(x, y, w, h); }
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point p);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr p, IntPtr d, IntPtr n, uint t, uint f);
+  [DllImport("kernel32.dll")] static extern bool VirtualFreeEx(IntPtr p, IntPtr d, IntPtr n, uint t);
+  [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr p, IntPtr d, byte[] b, IntPtr n, IntPtr z);
+  [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr d, byte[] b, IntPtr n, IntPtr z);
+  // Iconos del escritorio: se le preguntan a su lista, que solo escribe en memoria de su proceso. La
+  // automatización de .NET no ve las listas clásicas.
+  public static Dictionary<string, Rectangle> Escritorio() {
+    var v = new Dictionary<string, Rectangle>(); var h = Iconos(); if (h == IntPtr.Zero) return v;
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    var p = OpenProcess(0x38, false, pid); var m = VirtualAllocEx(p, IntPtr.Zero, (IntPtr)4096, 0x3000, 4);
+    var esquina = new Point(0, 0); ClientToScreen(h, ref esquina);
+    int n = (int)SendMessage(h, 0x1004, IntPtr.Zero, IntPtr.Zero); // LVM_GETITEMCOUNT
+    for (int i = 0; i < n; i++) {
+      var r = new byte[16]; WriteProcessMemory(p, m, r, (IntPtr)16, IntPtr.Zero);
+      SendMessage(h, 0x100E, (IntPtr)i, m); ReadProcessMemory(p, m, r, (IntPtr)16, IntPtr.Zero); // LVM_GETITEMRECT
+      int x = BitConverter.ToInt32(r, 0), y = BitConverter.ToInt32(r, 4);
+      var it = new byte[88]; BitConverter.GetBytes(m.ToInt64() + 256).CopyTo(it, 24); BitConverter.GetBytes(260).CopyTo(it, 32);
+      WriteProcessMemory(p, m, it, (IntPtr)88, IntPtr.Zero);
+      int c = (int)SendMessage(h, 0x1073, (IntPtr)i, m); // LVM_GETITEMTEXTW
+      var t = new byte[c * 2]; ReadProcessMemory(p, m + 256, t, (IntPtr)t.Length, IntPtr.Zero);
+      v[Encoding.Unicode.GetString(t)] = new Rectangle(esquina.X + x, esquina.Y + y, BitConverter.ToInt32(r, 8) - x, BitConverter.ToInt32(r, 12) - y);
+    }
+    VirtualFreeEx(p, m, IntPtr.Zero, 0x8000); CloseHandle(p);
     return v; }
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
   public delegate bool P(IntPtr h, IntPtr l);
