@@ -217,6 +217,8 @@ if ($env:GITHUB_ACTIONS) {
     Set-Content $ajustes "widgets=si`nacento=1`nidioma=en"
     $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru; Start-Sleep 8
     Memoria 'con los tres widgets, al arrancar'
+    # Edge (lo ha abierto la prueba) no se deja minimizar en su primera vez.
+    Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
     (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
     Captura '8-widgets'
     function Widgets { Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellWidget' -and $_.Vis } }
