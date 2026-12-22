@@ -67,6 +67,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 ## v0.2.12 (sin publicar: falta verla en el PC de casa)
 
 - **Carpetas en cascada** (`src/cascada.rs`): al parar un archivo arrastrado sobre una carpeta del escritorio o del Explorador sale un menú con sus subcarpetas, y cada una abre las suyas. El dock solo detecta el arrastre; los menús los pone un ayudante (`--cascada`) sin permisos de administrador, porque Windows no deja soltar archivos del Explorador en un programa elevado. Se cierra al soltar.
+- **Arrastrar sobre el dock**: al parar un archivo medio segundo sobre una app abierta sale su ventana, para soltarlo en ella.
 - **Atajo Alt + Espacio** para el menú de inicio propio. Apagado de serie, porque en Windows abre el menú de la ventana. Con un juego delante se suelta.
 - **Escritorios virtuales** (`src/escritorios.rs`): con dos o más sale un botón en el dock con el número y un punto por cada uno; pulsar pasa al siguiente y el clic derecho los lista, crea o cierra. Se leen del registro, con un hilo dormido que espera al cambio.
 - **Instalador más pequeño**: el icono de 256 px va en PNG.
@@ -84,5 +85,4 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 3. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
 4. Lo que tiene Seelen y aún no: más atajos de teclado, temas, idiomas.
 5. Calendario y widgets de escritorio.
-6. Abrir una app del dock al parar un archivo arrastrado sobre su icono, para soltarlo en su ventana.
-7. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.
+6. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.

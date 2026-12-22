@@ -233,7 +233,7 @@ unsafe extern "system" fn win_event(
 fn evento(event: u32, hwnd: HWND) {
     // Empieza un arrastre de archivos: mientras dure, se mira por dónde va (carpetas en cascada).
     if matches!(event, EV_CAPTURESTART | EV_SHOW) && cascada::es_arrastre(&apps::class_name(hwnd)) {
-        if DOCK.with(|d| d.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| d.cascada_activa()))) && cascada::empieza() {
+        if DOCK.with(|d| d.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| !d.en_juego()))) && cascada::empieza() {
             unsafe { SetTimer(Some(HWND(MAIN as _)), dock::TIMER_CASCADA, cascada::CADA, None) };
         }
         return;
@@ -455,7 +455,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         with_dock(|d| d.vigilar_borde());
                     }
                     dock::TIMER_CASCADA => {
-                        if !cascada::vigilar() {
+                        let sigue = cascada::vigilar(with_dock(|d| d.cascada_activa()).unwrap_or(false));
+                        with_dock(|d| d.arrastre_encima(sigue));
+                        if !sigue {
                             let _ = KillTimer(Some(hwnd), dock::TIMER_CASCADA);
                         }
                     }

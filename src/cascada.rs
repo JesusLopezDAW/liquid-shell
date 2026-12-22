@@ -53,6 +53,8 @@ pub const CADA: u32 = 100;
 thread_local! {
     /// Arrastre en curso: dónde empezó y desde cuándo está sobre carpetas.
     static ARRASTRE: Cell<Option<(POINT, Option<Instant>)>> = const { Cell::new(None) };
+    /// En este arrastre ya se ha abierto el ayudante, que sigue solo hasta que se suelta.
+    static ABIERTO: Cell<bool> = const { Cell::new(false) };
 }
 
 /// ¿Esta ventana anuncia un arrastre de archivos? La primera es la que captura el ratón durante
@@ -78,15 +80,20 @@ pub fn empieza() -> bool {
         return false;
     }
     ARRASTRE.set(Some((cursor(), None)));
+    ABIERTO.set(false);
     true
 }
 
-/// Un paso de la vigilancia. Devuelve `false` cuando ya no hace falta seguir.
-pub fn vigilar() -> bool {
+/// Un paso de la vigilancia. Devuelve `false` al soltar. Con `carpetas` apagado solo dice si el
+/// arrastre sigue (lo usa el dock para sus iconos).
+pub fn vigilar(carpetas: bool) -> bool {
     let Some((inicio, desde)) = ARRASTRE.get() else { return false };
     if !pulsado() {
         ARRASTRE.set(None);
         return false;
+    }
+    if !carpetas || ABIERTO.get() {
+        return true;
     }
     if raiz_en(cursor()).is_none() {
         ARRASTRE.set(Some((inicio, None)));
@@ -98,12 +105,12 @@ pub fn vigilar() -> bool {
     if desde.elapsed() < Duration::from_millis(150) {
         return true;
     }
-    ARRASTRE.set(None);
+    ABIERTO.set(true);
     // Abrir un proceso cuesta unos milisegundos: fuera del hilo de la interfaz.
     std::thread::spawn(move || {
         let _ = abrir_ayudante(inicio);
     });
-    false
+    true
 }
 
 /// Ventana del escritorio o del Explorador bajo el punto.

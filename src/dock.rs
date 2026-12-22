@@ -315,6 +315,8 @@ pub struct Dock {
     /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
     /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
     modo_juego: bool,
+    /// App sobre la que está parado un archivo arrastrado, desde cuándo y si ya se ha sacado.
+    arrastre_app: Option<(String, Instant, bool)>,
     /// Alt+Espacio está pedido, pero ya lo tiene otro programa.
     atajo_ocupado: bool,
     /// Volver a mirar el aviso de versión nueva al salir de un juego.
@@ -481,6 +483,7 @@ impl Dock {
             overlap_pendiente: false,
             modo_juego: false,
             atajo_ocupado: false,
+            arrastre_app: None,
             repetir_aviso: false,
             own_pid,
             pinned: crate::config::load_pins(),
@@ -749,6 +752,48 @@ impl Dock {
         // Se lee una sola vez y se reparte.
         let Some(t) = island::read_clipboard(self.main_hwnd) else { return };
         self.en_todas(|d| d.island_clipboard(&t));
+    }
+
+    pub fn en_juego(&self) -> bool {
+        self.modo_juego
+    }
+
+    /// Mientras se arrastra un archivo: parado un momento sobre una app abierta, sale su ventana para
+    /// soltarlo en ella, como en la barra de Windows. En el dock no se puede soltar: no recibe
+    /// arrastres de programas con menos permisos, así que solo se mira dónde está el ratón.
+    pub fn arrastre_encima(&mut self, sigue: bool) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let mut sobre = None;
+        if sigue {
+            self.en_todas(|d| {
+                let mut r = RECT::default();
+                let dentro = d.con_dock
+                    && !d.hidden
+                    && unsafe { GetWindowRect(d.hwnd, &mut r) }.is_ok()
+                    && p.x >= r.left && p.x < r.right
+                    && p.y >= r.top + (HEAD * d.scale_dpi) as i32 && p.y < r.bottom;
+                if dentro && sobre.is_none() {
+                    sobre = d.hit_test(p.x - r.left).filter(|&i| !d.items[i].windows.is_empty()).map(|i| item_key(&d.items[i]));
+                }
+            });
+        }
+        let Some(clave) = sobre else {
+            self.arrastre_app = None;
+            return;
+        };
+        match &mut self.arrastre_app {
+            Some((k, desde, hecho)) if *k == clave => {
+                if !*hecho && desde.elapsed() >= std::time::Duration::from_millis(500) {
+                    *hecho = true;
+                    let v = self.items.iter().find(|it| item_key(it) == clave).map(|it| it.windows.clone()).unwrap_or_default();
+                    if let Some(h) = apps::mas_reciente(&v) {
+                        apps::focus(h);
+                    }
+                }
+            }
+            _ => self.arrastre_app = Some((clave, Instant::now(), false)),
+        }
     }
 
     /// Carpetas en cascada al arrastrar: si están activadas y no hay un juego delante.

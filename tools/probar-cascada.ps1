@@ -38,6 +38,8 @@ public class C {
   // Lista de iconos del escritorio: cuelga de Progman o de una WorkerW, según la versión de Windows.
   public static IntPtr Iconos() { IntPtr v = IntPtr.Zero; EnumWindows((h, l) => { var c = Clase(h); if (c != "Progman" && c != "WorkerW") return true;
       var d = FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null); if (d != IntPtr.Zero) v = FindWindowEx(d, IntPtr.Zero, "SysListView32", null); return v == IntPtr.Zero; }, IntPtr.Zero); return v; }
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  public static R Dock() { R r; GetWindowRect(FindWindowEx(IntPtr.Zero, IntPtr.Zero, "LiquidShellDock", null), out r); return r; }
   public static IntPtr Explorador() { return FindWindowEx(IntPtr.Zero, IntPtr.Zero, "CabinetWClass", null); }
   // Menús abiertos, del primero al último (los nuevos salen encima).
   public static List<R> Menus() { var v = new List<R>(); EnumWindows((h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100);
@@ -138,6 +140,14 @@ try {
     Fila $m[0] 0; Start-Sleep -Milliseconds 500; Captura '7c-cascada-explorador'
     Raton 4
     Llega "$casa\Destino\Dentro\nota.txt" "$casa\nota.txt"
+
+    # Sobre un icono del dock: parado encima del Explorador (minimizado), sale su ventana.
+    $h = [C]::Explorador(); [C]::ShowWindow($h, 6) | Out-Null; Start-Sleep 1
+    Coger (Elemento $escritorio 'Clientes')
+    $d = [C]::Dock(); Ir ($d.L + 121) ($d.B - 28); Start-Sleep 2; Captura '7d-arrastre-dock'
+    $sale = -not [C]::IsIconic($h)
+    Raton 4
+    if (-not $sale) { throw 'al parar el arrastre sobre el dock no salió la ventana del Explorador' }
 
     # El ayudante se cierra solo y el dock sigue en pie.
     Start-Sleep 2
