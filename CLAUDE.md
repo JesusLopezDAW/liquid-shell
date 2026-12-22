@@ -1,6 +1,6 @@
 # liquid-shell · guía para Claude
 
-Shell nativo para Windows 11 (dock de cristal, Dynamic Island, centro de control, paneles de Claude) escrito en Rust. Autor y marca: **JESUS LOPEZ DEV** (GitHub `JesusLopezDAW/liquid-shell`). El proyecto se llamó "Vidrio" al principio: la carpeta local aún es `Desktop\PROYECTOS\vidrio`.
+Shell nativo para Windows 11 (dock de cristal, Dynamic Island, centro de control, paneles de Claude) escrito en Rust. Autor y marca: **JESUS LOPEZ DEV** (GitHub `JesusLopezDAW/liquid-shell`). El proyecto se llamó "Vidrio" al principio: en algún PC la carpeta local aún se llama `Desktop\PROYECTOS\vidrio`.
 
 Lee también `ROADMAP.md` (hecho y próximas tareas), `README.md` y `CONTRIBUTING.md` (mapa del código y normas).
 
@@ -27,6 +27,17 @@ cargo build --release                      # liquid-shell.exe
 - La memoria de vídeo solo se mide en un PC con tarjeta: el Windows de GitHub dibuja por software y no enseña lo que retiene el controlador. No usar `ID2D1Device::ClearResources`: con AMD pierde unos 2 MB en cada llamada.
 - Una opción nueva va en su apartado de la Configuración (`PAGINAS` en `src/dock/ajustes.rs`) y cada texto nuevo, con su inglés en `src/idioma.rs`.
 - Cambios en HKCU o en `%APPDATA%`/`%LOCALAPPDATA%` hechos desde las herramientas de Claude pueden ir a una copia privada de la app: hacerlos con scripts `.ps1` lanzados en la terminal del usuario. PowerShell 5.1 necesita los `.ps1` en UTF-8 **con BOM** si llevan acentos.
+
+## Seguir en otro PC
+
+Jesus trabaja desde más de un PC: lo que no esté en GitHub no existe para el siguiente.
+
+1. Sin copia del proyecto: `git clone https://github.com/JesusLopezDAW/liquid-shell`. Con copia: `git status` (si hay cambios sin subir, a una rama antes de nada) y `git switch main; git pull`.
+2. Compilar: `.\instalar.ps1` pone Rust y las herramientas de Visual Studio si faltan, compila y abre el instalador (cerrarlo si no se quiere instalar ahí); el resto, en «Compilar, probar e instalar».
+3. Por dónde va: la última versión y «Pendiente» en `ROADMAP.md`. Medir memoria o mirar el cursor: `tools/medir/LEEME.md`.
+4. Al terminar: commit, subir la rama y `ROADMAP.md` al día.
+
+No viajan con el código: los ajustes de liquid-shell (apps fijadas, orden y opciones, en `%APPDATA%\liquid-shell`), las cuentas de Claude y la versión instalada. Son de cada PC.
 
 ## Publicar versiones
 

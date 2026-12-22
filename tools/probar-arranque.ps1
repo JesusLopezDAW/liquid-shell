@@ -135,8 +135,10 @@ if ($dock) {
             if ($abierto) { Teclas '^a' '^c'; Comprobar 'escribir tras la tecla Windows' '12*4' }
         }
         $antes = (New-Object -ComObject Shell.Application).Windows().Count
-        [W]::Teclas(0x5B, 0x45); Start-Sleep 4
-        $luego = (New-Object -ComObject Shell.Application).Windows()
+        # La primera ventana del Explorador tarda lo suyo en un Windows recién creado: se espera hasta 20 s.
+        [W]::Teclas(0x5B, 0x45); $reloj = [Diagnostics.Stopwatch]::StartNew()
+        do { Start-Sleep 1; $luego = (New-Object -ComObject Shell.Application).Windows() } while ($luego.Count -le $antes -and $reloj.Elapsed.TotalSeconds -lt 20)
+        "Win + E: $($luego.Count - $antes) ventana(s) nueva(s) a los {0:N0} s" -f $reloj.Elapsed.TotalSeconds
         if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -or $luego.Count -le $antes) { Captura 'fallo-win-e'; throw 'Win + E ya no abre el Explorador' }
         $luego | ForEach-Object { $_.Quit() }; Start-Sleep 1
         # Win + 3: la tercera app del dock es la de prueba (tras el Explorador y Edge). Si no está
