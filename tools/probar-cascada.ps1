@@ -7,8 +7,22 @@ $Salida = (Resolve-Path $Salida).Path
 $Exe = (Resolve-Path $Exe).Path
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @"
-using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+using System; using System.Drawing; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+// Lo justo de IAccessible, en el orden de su tabla (los huecos son funciones que no se usan).
+[ComImport, Guid("618736E0-3C3D-11CF-810C-00AA00389B71"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+public interface IAcc {
+  void H0(); int accChildCount { get; } void H1();
+  [return: MarshalAs(UnmanagedType.BStr)] string accName([In, MarshalAs(UnmanagedType.Struct)] object hijo);
+  void H2(); void H3(); void H4(); void H5(); void H6(); void H7(); void H8(); void H9(); void H10(); void H11(); void H12();
+  void accLocation(out int x, out int y, out int w, out int h, [In, MarshalAs(UnmanagedType.Struct)] object hijo);
+}
 public class C {
+  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid g, [MarshalAs(UnmanagedType.Interface)] out IAcc a);
+  // Iconos del escritorio. Los elementos de una lista clásica no salen por la automatización de .NET.
+  public static Dictionary<string, Rectangle> Escritorio() { var v = new Dictionary<string, Rectangle>(); var g = typeof(IAcc).GUID; IAcc a;
+    if (AccessibleObjectFromWindow(Iconos(), 0xFFFFFFFC, ref g, out a) != 0 || a == null) return v;
+    for (int i = 1; i <= a.accChildCount; i++) { int x, y, w, h; a.accLocation(out x, out y, out w, out h, i); v[a.accName(i) ?? ""] = new Rectangle(x, y, w, h); }
+    return v; }
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
   public delegate bool P(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -51,22 +65,25 @@ function Ir($x, $y) {
     $script:x = $x; $script:y = $y
 }
 $UIA = [System.Windows.Automation.AutomationElement]
-# Caja de un elemento de la lista `$donde` (el escritorio o una ventana), con o sin su extensión.
+# Caja de un elemento del escritorio o de la ventana del Explorador, con o sin su extensión.
 function Elemento($donde, $nombre) {
-    $c = New-Object System.Windows.Automation.PropertyCondition $UIA::ControlTypeProperty, ([System.Windows.Automation.ControlType]::ListItem)
     foreach ($i in 1..20) {
-        $h = & $donde
-        if ($h -ne [IntPtr]::Zero) {
-            $todos = @($UIA::FromHandle($h).FindAll('Descendants', $c))
-            $e = $todos | Where-Object { $_.Current.Name -in $nombre, "$nombre.txt" } | Select-Object -First 1
-            if ($e) { return $e.Current.BoundingRectangle }
-        }
+        $todos = & $donde
+        foreach ($n in $nombre, "$nombre.txt") { if ($todos.ContainsKey($n)) { return $todos[$n] } }
         Start-Sleep -Milliseconds 500
     }
     Captura "fallo-$nombre"
-    throw "no se ve '$nombre'; hay: $(($todos | ForEach-Object { $_.Current.Name }) -join ', ')"
+    throw "no se ve '$nombre'; hay: $($todos.Keys -join ', ')"
 }
-$escritorio = { [C]::Iconos() }; $explorador = { [C]::Explorador() }
+$escritorio = { , [C]::Escritorio() }
+$explorador = {
+    $v = @{}; $h = [C]::Explorador()
+    if ($h -ne [IntPtr]::Zero) {
+        $c = New-Object System.Windows.Automation.PropertyCondition $UIA::ControlTypeProperty, ([System.Windows.Automation.ControlType]::ListItem)
+        foreach ($e in $UIA::FromHandle($h).FindAll('Descendants', $c)) { $v[$e.Current.Name] = $e.Current.BoundingRectangle }
+    }
+    $v
+}
 function Menus($cuantos, $paso) {
     foreach ($i in 1..30) { $m = [C]::Menus(); if ($m.Count -eq $cuantos) { Start-Sleep -Milliseconds 400; return $m }; Start-Sleep -Milliseconds 100 }
     Captura "fallo-$paso"; Get-Process liquid-shell -ErrorAction SilentlyContinue | Format-Table Id, StartTime | Out-String | Write-Host
