@@ -157,12 +157,13 @@ if ($env:GITHUB_ACTIONS) {
     # Contando desde la derecha: reloj, bandeja, CPU y RAM, escritorios.
     $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
     Mover ($dock.R - 66 - 44 * 3) ($dock.B - 28); Start-Sleep 1; Captura '5b-escritorios'
-    Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5c-escritorios-menu'
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
     Clic 2 4; Start-Sleep 2
     $luego = Escritorio
     "Escritorios: $($antes[0]); en uso $($antes[1]) y, tras pulsar, $($luego[1])"
     if ($antes[0] -ne 2 -or $antes[1] -eq $luego[1]) { Captura 'fallo-escritorios'; throw 'el botón de escritorios no cambió de escritorio' }
+    # El menú, después del clic: al cerrarlo, la barra de Windows (aquí a la vista) queda sobre el dock.
+    Clic 8 16; Start-Sleep -Milliseconds 1200; Captura '5c-escritorios-menu'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 500
     [W]::Teclas(0x5B, 0x11, 0x27); Start-Sleep 1; [W]::Teclas(0x5B, 0x11, 0x73); Start-Sleep 2
     Vivo 'escritorios'
 }

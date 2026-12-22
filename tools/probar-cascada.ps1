@@ -125,6 +125,7 @@ try {
     Start-Sleep 5
     # En GitHub quedan ventanas de la prueba anterior encima del escritorio: fuera.
     if ($env:GITHUB_ACTIONS) {
+        [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
         (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
         Get-Process msedge, charmap -ErrorAction SilentlyContinue | Stop-Process -Force
     }
