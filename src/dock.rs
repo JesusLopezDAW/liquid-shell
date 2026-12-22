@@ -9,6 +9,7 @@
 //! algo cambia (ventanas, foco, ratón encima, datos de los widgets).
 
 mod ajustes;
+mod calendario;
 mod inicio;
 mod island;
 
@@ -111,6 +112,7 @@ enum PanelKind {
     Tray,
     Settings,
     Inicio,
+    Calendario,
 }
 
 /// Zonas pulsables dentro del panel.
@@ -155,6 +157,8 @@ enum Hit {
     Actualizar,
     /// Algo del menú de inicio.
     Ini(inicio::Zona),
+    /// Algo del calendario.
+    Cal(calendario::Zona),
 }
 
 /// Icono que se está arrastrando para reordenar.
@@ -420,6 +424,7 @@ pub struct Dock {
     pub act_shared: crate::actualizar::Shared,
     pub esc_shared: crate::escritorios::Shared,
     escritorios: crate::escritorios::Escritorios,
+    cal: calendario::Calendario,
     act: crate::actualizar::Estado,
     act_avisada: String,
     /// Bandeja: iconos que se están yendo (dueño, uid, avance) y la lista que queda al acabar.
@@ -568,6 +573,7 @@ impl Dock {
             act_shared: Default::default(),
             esc_shared: Default::default(),
             escritorios: Default::default(),
+            cal: Default::default(),
             act: Default::default(),
             act_avisada: String::new(),
             tray_saliendo: Vec::new(),
@@ -1802,6 +1808,7 @@ impl Dock {
             Kind::Inicio => return apps::hotkey(&[VK_LWIN]),
             Kind::System => return apps::launch("taskmgr.exe"),
             Kind::Escritorios => return crate::escritorios::ir(self.escritorios.actual, self.escritorios.siguiente()),
+            Kind::Clock if self.cfg.calendario => return self.abrir_calendario(i),
             // Win+N abre y cierra el calendario y las notificaciones: pulsar otra vez el reloj lo cierra.
             Kind::Clock => return apps::hotkey(&[VK_LWIN, VK_N]),
             Kind::Actualizar => return self.settings_action(Hit::Actualizar),
@@ -2572,6 +2579,7 @@ impl Dock {
             PanelKind::Settings => (ajustes::SETTINGS_W, ajustes::settings_h(self.cuentas.len(), self.lineas_novedades())),
             PanelKind::Tray => (TRAY_W, self.control_height()),
             PanelKind::Inicio => self.inicio_tam(),
+            PanelKind::Calendario => (calendario::CAL_W, calendario::CAL_H),
         }
     }
 
@@ -2715,6 +2723,7 @@ impl Dock {
             Some(PanelKind::Tray) => self.draw_tray_panel(),
             Some(PanelKind::Settings) => self.draw_settings_panel(),
             Some(PanelKind::Inicio) => self.draw_inicio_panel(),
+            Some(PanelKind::Calendario) => self.draw_calendario(),
             None => {}
         }
     }
@@ -3677,6 +3686,7 @@ impl Dock {
             }
             Hit::VolBar | Hit::BrightBar => {}
             Hit::Ini(z) => self.inicio_pulsar(z),
+            Hit::Cal(z) => self.calendario_pulsar(z),
             Hit::Wifi | Hit::Bluetooth => {
                 let wifi = h == Hit::Wifi;
                 let cur = if wifi { self.control.wifi } else { self.control.bluetooth };
@@ -3946,6 +3956,7 @@ const CMD_CLAUDE_PANEL: usize = 50;
 const CMD_CLAUDE_WEB: usize = 51;
 const CMD_TASKMGR: usize = 52;
 const CMD_CALENDAR: usize = 53;
+const CMD_CAL_PROPIO: usize = 55;
 const CMD_SETTINGS_SOUND: usize = 54;
 const CMD_MEDIA_PLAY: usize = 60;
 const CMD_MEDIA_NEXT: usize = 61;
@@ -4093,7 +4104,8 @@ impl Dock {
             }
             Kind::Clock => {
                 e.push(Entry::Header(self.clock.long_date.clone()));
-                e.push(item(CMD_CALENDAR, "Calendario y notificaciones"));
+                e.push(item(CMD_CALENDAR, "Calendario y notificaciones de Windows"));
+                e.push(Entry::Item { id: CMD_CAL_PROPIO, label: "Al pulsar, el calendario de liquid-shell".into(), check: self.cfg.calendario, danger: false, glyph: Some('\u{E73E}') });
             }
             Kind::Actualizar => {
                 e.push(Entry::Header("Versión nueva de liquid-shell".into()));
@@ -4169,6 +4181,10 @@ impl Dock {
             CMD_CLAUDE_WEB => apps::launch(url_uso(self.items[i].acct.as_deref())),
             CMD_TASKMGR => apps::launch("taskmgr.exe"),
             CMD_SETTINGS_SOUND => apps::launch("ms-settings:"),
+            CMD_CAL_PROPIO => {
+                self.cfg.calendario = !self.cfg.calendario;
+                crate::config::save_ajustes(&self.cfg);
+            }
             CMD_CALENDAR => apps::hotkey(&[VK_LWIN, VK_N]),
             CMD_NEW | CMD_NEW_APP => {
                 let it = &self.items[i];

@@ -70,13 +70,15 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 - **Arrastrar sobre el dock**: al parar un archivo medio segundo sobre una app abierta sale su ventana, para soltarlo en ella.
 - **Atajo Alt + Espacio** para el menú de inicio propio. Apagado de serie, porque en Windows abre el menú de la ventana. Con un juego delante se suelta.
 - **Escritorios virtuales** (`src/escritorios.rs`): con dos o más sale un botón en el dock con el número y un punto por cada uno; pulsar pasa al siguiente y el clic derecho los lista, crea o cierra. Se leen del registro, con un hilo dormido que espera al cambio.
+- **Calendario** (`src/dock/calendario.rs`): al pulsar el reloj sale el mes, con los festivos nacionales, el número de semana y lo que falta para el día elegido. Abajo, un botón abre las notificaciones de Windows. Con el clic derecho del reloj se vuelve al de Windows.
 - **Instalador más pequeño**: el icono de 256 px va en PNG.
 
 ### Qué mirar en pantalla
 
 1. Arrastrar un archivo sobre una carpeta, en el escritorio y en el Explorador, también en la segunda pantalla y copiando con Ctrl.
 2. Crear un segundo escritorio (Win+Ctrl+D) y cambiar con el botón del dock.
-3. Alt + Espacio, después de activarlo en Configuración.
+3. El reloj: cambiar de mes con la rueda y abrir las notificaciones.
+4. Alt + Espacio, después de activarlo en Configuración.
 
 ## Pendiente (en orden)
 
@@ -84,5 +86,5 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 2. **Menú de inicio propio**: hecho, falta que lo pruebe Jesus y ajustar lo que pida.
 3. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
 4. Lo que tiene Seelen y aún no: más atajos de teclado, temas, idiomas.
-5. Calendario y widgets de escritorio.
+5. Widgets de escritorio, y eventos en el calendario (falta decidir de qué cuenta).
 6. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.

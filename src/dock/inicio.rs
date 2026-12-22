@@ -658,7 +658,7 @@ impl Dock {
 
     pub fn panel_tecla(&mut self, msg: u32, v: usize) {
         use crate::panel::{CTRL, MAYUS};
-        if !self.inicio_visible() {
+        if self.calendario_tecla(msg, v) || !self.inicio_visible() {
             return;
         }
         if msg == WM_MOUSEWHEEL {

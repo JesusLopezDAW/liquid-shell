@@ -138,6 +138,15 @@ if ($dock) {
         }
     }
 }
+# Calendario del reloj, el último del dock: se abre, la rueda pasa de mes y Escape lo cierra.
+if ($dock) {
+    $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
+    Mover ($dock.R - 66) ($dock.B - 28); Start-Sleep -Milliseconds 700; Clic 2 4; Start-Sleep -Milliseconds 1200; Captura '5a-calendario'
+    $cal = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }
+    if (-not $cal.Vis) { throw 'el reloj no abrió el calendario' }
+    Mover (($cal.L + $cal.R) / 2) (($cal.T + $cal.B) / 2); [W]::mouse_event(0x800, 0, 0, -120, [IntPtr]::Zero); Start-Sleep -Milliseconds 700; Captura '5a-calendario-mes'
+    Teclas '{ESC}'; Vivo 'calendario'
+}
 # Escritorios virtuales: con dos sale su botón, y pulsarlo pasa del segundo al primero.
 if ($env:GITHUB_ACTIONS) {
     $clave = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops'
