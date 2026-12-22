@@ -57,6 +57,8 @@ function Comprobar($que, $espero) {
     if ($hay -cne $espero) { Captura 'fallo-buscador'; throw "Buscador, ${que}: se esperaba '$espero' y hay '$hay'" }
 }
 $p = $null
+# RAM privada en cada paso, para ver cuál la hace crecer.
+function Memoria($paso) { $p.Refresh(); "RAM privada, ${paso}: {0:N1} MB, {1} hilos, {2} identificadores" -f ($p.PrivateMemorySize64 / 1MB), $p.Threads.Count, $p.HandleCount | Tee-Object (Join-Path $Salida 'consumo.txt') -Append }
 function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $paso (código $($p.ExitCode))" } }
 
 $pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -139,7 +141,7 @@ if ($dock) {
         [W]::SetForegroundWindow($app) | Out-Null
         if ([W]::GetAsyncKeyState(0x5B) -lt 0) { throw 'la tecla Windows se ha quedado pulsada' }
     }
-    Vivo 'menú de inicio'
+    Vivo 'menú de inicio'; Start-Sleep 5; Memoria 'tras el menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
     # Las apps empiezan después del botón de inicio y su línea.
     for ($x = $dock.L + 121; $x -lt $cx + 40; $x += 44) {
@@ -184,7 +186,7 @@ if ($env:GITHUB_ACTIONS) {
     Vivo 'escritorios'
 }
 "Minimizar y restaurar: $resultado" | Tee-Object (Join-Path $Salida 'restaurar.txt')
-Vivo 'dock'
+Vivo 'dock'; Memoria 'tras el dock, el calendario y los menús'
 
 # Configuración
 Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6-configuracion'

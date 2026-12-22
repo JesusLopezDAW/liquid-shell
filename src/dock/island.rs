@@ -38,6 +38,8 @@ use crate::media;
 
 pub const WM_ISLAND: u32 = 0x8000 + 6; // ratón y portapapeles de la isla, reenviados al dock
 pub const TIMER_ISLAND_ANIM: usize = 6;
+/// Cada cuánto (ms) saltan de sitio los puntos que giran.
+const SALTO: u32 = 125;
 pub const TIMER_ISLAND_HOVER: usize = 7;
 pub const TIMER_ISLAND_TICK: usize = 8;
 pub const TIMER_ISLAND_ALERT: usize = 9;
@@ -488,7 +490,7 @@ impl Dock {
     /// Indicador giratorio (Claude trabajando).
     fn spinner(&self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, alpha: f32) {
         let s = self.scale_dpi;
-        let t = self.island.eq_phase * 5.0;
+        let t = (self.island.eq_phase * 1000.0 / SALTO as f32).floor() % 8.0 * std::f32::consts::TAU / 8.0;
         unsafe {
             for k in 0..8 {
                 let ang = t + k as f32 * std::f32::consts::TAU / 8.0;
@@ -845,7 +847,8 @@ impl Dock {
     /// Un paso de animación (muelle de tamaño y ecualizador).
     pub fn island_anim(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.island.last).as_secs_f32().min(0.05);
+        let pasado = (now - self.island.last).as_secs_f32();
+        let dt = pasado.min(0.05);
         self.island.last = now;
         self.island_sync_key();
         let mut trans_moving = false;
@@ -882,15 +885,16 @@ impl Dock {
         let reloj = a_la_vista && !self.cfg.animaciones && spinning && self.island.mode == Mode::Compact;
         let eq = eq && self.cfg.animaciones && a_la_vista;
         if eq {
-            self.island.eq_phase += dt;
+            self.island.eq_phase += pasado.min(0.25);
         }
         self.island_draw();
         unsafe {
             if moving {
                 SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 8, None);
             } else if eq {
-                // Ecualizador a ~15 fps: fluido y casi sin coste.
-                SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 66, None);
+                // Ecualizador a ~15 fps: fluido y casi sin coste. Los puntos de Claude, que pueden estar
+                // horas girando, saltan de uno en uno (como los de iOS): la mitad de dibujos.
+                SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, if playing { 66 } else { SALTO }, None);
             } else if reloj {
                 SetTimer(Some(self.hwnd), TIMER_ISLAND_ANIM, 1000, None);
             } else {

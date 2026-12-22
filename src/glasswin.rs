@@ -108,14 +108,11 @@ impl Comp {
     /// de lo último que se hizo: se les pide que la suelten. Solo al cerrar un panel; lo que haga
     /// falta se vuelve a crear solo.
     pub fn soltar_memoria(&self) {
-        use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
         unsafe { self.d2d.ClearResources(0) };
         if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
             unsafe { d.Trim() };
         }
-        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: versión 1, sin opciones.
-        let todos = [1u32, 0];
-        let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&todos as *const _ as _), size_of_val(&todos)) };
+        crate::sysinfo::soltar_montones();
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen

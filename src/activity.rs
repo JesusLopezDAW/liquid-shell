@@ -378,7 +378,8 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
         let mut dirs = carpetas();
         let mut dirs_at = Instant::now();
         let mut avisos = vigilar(&dirs);
-        publish(Activity { sessions: scan(&dirs, &mut leidas), mic: in_use("microphone"), cam: in_use("webcam") });
+        let mut leida = Activity { sessions: scan(&dirs, &mut leidas), mic: in_use("microphone"), cam: in_use("webcam") };
+        publish(leida.clone());
 
         let reg_event = CreateEventW(None, false, false, PCWSTR::null()).ok();
         let reg_key = open(HKEY_CURRENT_USER, CONSENT, KEY_NOTIFY);
@@ -392,14 +393,20 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
             // El registro va el primero: con varias sesiones escribiendo a la vez, el micrófono y la
             // cámara se enteran igual.
             let handles: Vec<HANDLE> = reg_event.into_iter().chain(avisos.iter().copied()).collect();
-            // Sin avisos, una pasada cada 15 s (las sesiones "trabajando" caducan solas).
+            // Sin avisos, una pasada cada 15 s si hay sesiones trabajando (caducan solas) y, si no,
+            // cada minuto. El registro solo se lee cuando cambia.
+            let espera = if leida.sessions.iter().any(|s| s.working || s.waiting) { 15_000 } else { 60_000 };
+            let mut permisos = reg_event.is_none();
             if handles.is_empty() {
                 std::thread::sleep(Duration::from_secs(30));
             } else {
-                let r = WaitForMultipleObjects(&handles, false, 15_000);
+                let r = WaitForMultipleObjects(&handles, false, espera);
                 let idx = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
                 match handles.get(idx) {
-                    Some(h) if Some(*h) == reg_event => arm_reg(),
+                    Some(h) if Some(*h) == reg_event => {
+                        arm_reg();
+                        permisos = true;
+                    }
                     Some(_) => {
                         // Claude escribe muchas veces por segundo: agrupar.
                         std::thread::sleep(Duration::from_millis(1500));
@@ -431,7 +438,11 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
                     dirs = nuevas;
                 }
             }
-            publish(Activity { sessions: scan(&dirs, &mut leidas), mic: in_use("microphone"), cam: in_use("webcam") });
+            leida.sessions = scan(&dirs, &mut leidas);
+            if permisos {
+                (leida.mic, leida.cam) = (in_use("microphone"), in_use("webcam"));
+            }
+            publish(leida.clone());
         }
     });
 }

@@ -362,6 +362,8 @@ pub struct Dock {
     // Datos de los widgets
     cpu: Cpu,
     cpu_pct: f32,
+    /// CPU y RAM que se ven dibujadas.
+    anillos: (f32, f32),
     ram: Ram,
     clock: Clock,
     claude_shared: ClaudeShared,
@@ -528,6 +530,7 @@ impl Dock {
             win_size: (0, 0),
             cpu,
             cpu_pct: 0.0,
+            anillos: (0.0, 0.0),
             ram: sysinfo::ram(),
             clock: sysinfo::clock(),
             claude_shared,
@@ -1012,9 +1015,9 @@ impl Dock {
     pub fn sys_tick(&mut self) {
         let (cpu, ram) = if self.cfg.sistema { (self.cpu.sample(), sysinfo::ram()) } else { (self.cpu_pct, sysinfo::Ram { pct: self.ram.pct, used_gb: 0.0, total_gb: 0.0 }) };
         let clock = sysinfo::clock();
-        let changed = cpu.round() != self.cpu_pct.round()
-            || ram.pct.round() != self.ram.pct.round()
-            || clock.minute_key != self.clock.minute_key;
+        // En unos anillos de 32 px no se ve menos de 2 puntos: redibujar por cada uno era pintar el
+        // dock entero casi cada 2 segundos.
+        let changed = (cpu - self.anillos.0).abs() >= 2.0 || (ram.pct - self.anillos.1).abs() >= 1.0 || clock.minute_key != self.clock.minute_key;
         self.cpu_pct = cpu;
         self.ram = ram;
         self.clock = clock;
@@ -1033,7 +1036,11 @@ impl Dock {
         if tray::prune() {
             self.tray_updated();
         }
-        if changed {
+        // Con todos los docks escondidos no hay nada que ver: al salir se pintan con lo último.
+        let mut a_la_vista = false;
+        self.en_todas(|d| a_la_vista |= d.con_dock && (!d.hidden || d.visible_frac > 0.0));
+        if changed && a_la_vista && !self.modo_juego {
+            self.anillos = (cpu, self.ram.pct);
             self.invalidate_todas();
         }
     }

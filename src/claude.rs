@@ -202,6 +202,7 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
         let mut others: std::collections::HashMap<String, crate::usage::Collector> = Default::default();
         // Un estado por cuenta: con dos de Codex, una enseñaba los límites de la otra.
         let mut codex: std::collections::HashMap<String, crate::cuentas::CodexState> = Default::default();
+        let mut primera = true;
         loop {
             if !ENABLED.load(Ordering::Relaxed) {
                 let _ = rx.recv_timeout(Duration::from_secs(3600));
@@ -234,6 +235,10 @@ pub fn spawn(hwnd: HWND, shared: Shared) {
             }
             unsafe {
                 let _ = PostMessageW(Some(HWND(raw as _)), WM_CLAUDE, WPARAM(0), LPARAM(0));
+            }
+            if std::mem::take(&mut primera) {
+                // La primera vez se leen las transcripciones de toda la semana.
+                crate::sysinfo::soltar_montones();
             }
             let _ = rx.recv_timeout(Duration::from_secs(60));
         }
