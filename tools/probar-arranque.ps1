@@ -219,7 +219,8 @@ if ($env:GITHUB_ACTIONS) {
     Memoria 'con los tres widgets, al arrancar'
     # Edge (lo ha abierto la prueba) no se deja minimizar en su primera vez.
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
-    (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 3
+    # «Mostrar escritorio» sube el escritorio por encima de todo: los widgets tienen que seguir a la vista.
+    [W]::Teclas(0x5B, 0x44); Start-Sleep 4
     Captura '8-widgets'
     function Widgets { Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellWidget' -and $_.Vis } }
     $w = @(Widgets)
