@@ -60,6 +60,7 @@ pub const TIMER_MEDIA: usize = 5;
 pub const TIMER_PANEL_ANIM: usize = 10;
 /// Comprobación agrupada de ventanas encima (ráfagas de eventos de juegos, parpadeos).
 pub const TIMER_OVERLAP: usize = 12;
+pub const TIMER_CASCADA: usize = 14;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
@@ -727,6 +728,11 @@ impl Dock {
         // Se lee una sola vez y se reparte.
         let Some(t) = island::read_clipboard(self.main_hwnd) else { return };
         self.en_todas(|d| d.island_clipboard(&t));
+    }
+
+    /// Carpetas en cascada al arrastrar: si están activadas y no hay un juego delante.
+    pub fn cascada_activa(&self) -> bool {
+        self.cfg.cascada && !self.modo_juego
     }
 
     /// ¿Se conectó, quitó o movió alguna pantalla, o cambió su tamaño, desde la última vez?

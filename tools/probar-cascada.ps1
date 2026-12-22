@@ -1,0 +1,118 @@
+﻿# Prueba las carpetas en cascada arrastrando archivos de verdad: uno del escritorio y otro dentro de
+# una ventana del Explorador. La usa GitHub; crea y borra sus propios archivos.
+param([string]$Exe = 'target\release\liquid-shell.exe', [string]$Salida = 'capturas')
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Salida | Out-Null
+$Salida = (Resolve-Path $Salida).Path
+$Exe = (Resolve-Path $Exe).Path
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public class C {
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rr, B; }
+  public delegate bool P(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  // Menús abiertos, del primero al último (los nuevos salen encima).
+  public static List<R> Menus() { var v = new List<R>(); EnumWindows((h, l) => { var s = new StringBuilder(100); GetClassName(h, s, 100);
+      if (s.ToString() == "LiquidShellCascada" && IsWindowVisible(h)) { R r; GetWindowRect(h, out r); v.Insert(0, r); } return true; }, IntPtr.Zero); return v; }
+}
+"@
+[C]::SetProcessDPIAware() | Out-Null
+
+function Captura($nombre) {
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($img)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $img.Save((Join-Path $Salida "$nombre.png")); $g.Dispose(); $img.Dispose()
+}
+function Raton($que) { [C]::mouse_event($que, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 120 }
+# Mueve el ratón poco a poco, como una mano: un arrastre no empieza con un salto.
+$script:x = 0; $script:y = 0
+function Ir($x, $y) {
+    $x = [int]$x; $y = [int]$y
+    foreach ($k in 1..20) {
+        [C]::SetCursorPos($script:x + ($x - $script:x) * $k / 20, $script:y + ($y - $script:y) * $k / 20) | Out-Null
+        [C]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 15
+    }
+    $script:x = $x; $script:y = $y
+}
+$UIA = [System.Windows.Automation.AutomationElement]
+function Elemento($nombre) {
+    $c = New-Object System.Windows.Automation.AndCondition @(
+        (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, $nombre),
+        (New-Object System.Windows.Automation.PropertyCondition $UIA::ControlTypeProperty, ([System.Windows.Automation.ControlType]::ListItem)))
+    foreach ($i in 1..20) {
+        $e = $UIA::RootElement.FindFirst('Descendants', $c)
+        if ($e) { return $e.Current.BoundingRectangle }
+        Start-Sleep -Milliseconds 500
+    }
+    Captura "fallo-$nombre"; throw "no se ve '$nombre' en pantalla"
+}
+function Menus($cuantos, $paso) {
+    foreach ($i in 1..30) { $m = [C]::Menus(); if ($m.Count -eq $cuantos) { Start-Sleep -Milliseconds 400; return $m }; Start-Sleep -Milliseconds 100 }
+    Captura "fallo-$paso"; Get-Process liquid-shell -ErrorAction SilentlyContinue | Format-Table Id, StartTime | Out-String | Write-Host
+    [C]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    throw "${paso}: hay $($m.Count) menús y tenía que haber $cuantos"
+}
+# Centro de la fila n (desde 0) de un menú, a escala 100 %.
+function Fila($m, $n) { Ir (($m.L + $m.Rr) / 2) ($m.T + 6 + 32 * ($n + 0.5)) }
+function Coger($r) { Ir ($r.X + $r.Width / 2) ($r.Y + 20); Start-Sleep -Milliseconds 300; Raton 2; Ir ($script:x + 12) ($script:y + 12) }
+function Llega($ruta, $origen) {
+    foreach ($i in 1..30) { if ((Test-Path $ruta) -and -not (Test-Path $origen)) { return }; Start-Sleep -Milliseconds 200 }
+    Captura 'fallo-soltar'; throw "no se movió a $ruta"
+}
+
+$mesa = [Environment]::GetFolderPath('Desktop')
+$casa = Join-Path $env:TEMP 'cascada-prueba'
+foreach ($d in "$mesa\Clientes\2025", "$mesa\Clientes\2026\Facturas", "$mesa\Clientes\2026\Fotos", "$mesa\Clientes\Archivo", "$casa\Destino\Dentro") { New-Item -ItemType Directory -Force $d | Out-Null }
+Set-Content "$mesa\Factura.txt" 'prueba'; Set-Content "$casa\nota.txt" 'prueba'
+$p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
+try {
+    Start-Sleep 5
+    (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
+
+    # Escritorio: Factura.txt > Clientes > 2026 > Facturas
+    $destino = Elemento 'Clientes'
+    $archivo = $UIA::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, 'Factura.txt'))
+    $archivo = if ($archivo) { $archivo.Current.BoundingRectangle } else { Elemento 'Factura' }
+    Coger $archivo
+    Ir ($destino.X + $destino.Width / 2) ($destino.Y + 20)
+    $m = Menus 1 'escritorio-1'; Captura '7-cascada-escritorio'
+    Fila $m[0] 1
+    $m = Menus 2 'escritorio-2'
+    Fila $m[1] 0; Start-Sleep -Milliseconds 500; Captura '7b-cascada-dos-niveles'
+    Raton 4
+    Llega "$mesa\Clientes\2026\Facturas\Factura.txt" "$mesa\Factura.txt"
+    Menus 0 'escritorio-cerrar' | Out-Null
+
+    # Ventana del Explorador: nota.txt > Destino > Dentro
+    Start-Process explorer.exe $casa; Start-Sleep 4
+    $destino = Elemento 'Destino'
+    $archivo = $UIA::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition $UIA::NameProperty, 'nota.txt'))
+    $archivo = if ($archivo) { $archivo.Current.BoundingRectangle } else { Elemento 'nota' }
+    Ir ($archivo.X + 40) ($archivo.Y + $archivo.Height / 2); Start-Sleep -Milliseconds 300; Raton 2
+    Ir ($script:x + 12) $script:y
+    Ir ($destino.X + 60) ($destino.Y + $destino.Height / 2)
+    $m = Menus 1 'explorador-1'
+    Fila $m[0] 0; Start-Sleep -Milliseconds 500; Captura '7c-cascada-explorador'
+    Raton 4
+    Llega "$casa\Destino\Dentro\nota.txt" "$casa\nota.txt"
+
+    # El ayudante se cierra solo y el dock sigue en pie.
+    Start-Sleep 2
+    $quedan = @(Get-Process liquid-shell -ErrorAction SilentlyContinue)
+    if ($quedan.Count -ne 1 -or $quedan[0].Id -ne $p.Id) { throw "quedan $($quedan.Count) procesos de liquid-shell" }
+    'Carpetas en cascada: bien en el escritorio y en el Explorador'
+} finally {
+    [C]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    Start-Process $Exe -ArgumentList '--quit' -Wait
+    if (-not $p.WaitForExit(8000)) { $p.Kill() }
+    Remove-Item "$mesa\Clientes", "$mesa\Factura.txt", $casa -Recurse -Force -ErrorAction SilentlyContinue
+}

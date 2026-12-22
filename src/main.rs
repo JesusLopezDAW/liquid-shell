@@ -10,6 +10,7 @@ mod actualizar;
 mod apps;
 mod audio;
 mod campo;
+mod cascada;
 mod claude;
 mod dock;
 mod gfx;
@@ -89,6 +90,7 @@ const WM_OPEN_SETTINGS: u32 = 0x8000 + 9;
 
 // Eventos de WinEvent que nos interesan.
 const EV_FOREGROUND: u32 = 0x0003;
+const EV_CAPTURESTART: u32 = 0x0008;
 const EV_MINIMIZESTART: u32 = 0x0016;
 const EV_MINIMIZEEND: u32 = 0x0017;
 const EV_CREATE: u32 = 0x8000;
@@ -226,6 +228,16 @@ unsafe extern "system" fn win_event(
 }
 
 fn evento(event: u32, hwnd: HWND) {
+    // Empieza un arrastre de archivos: mientras dure, se mira por dónde va (carpetas en cascada).
+    if matches!(event, EV_CAPTURESTART | EV_SHOW) && cascada::es_arrastre(&apps::class_name(hwnd)) {
+        if DOCK.with(|d| d.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| d.cascada_activa()))) && cascada::empieza() {
+            unsafe { SetTimer(Some(HWND(MAIN as _)), dock::TIMER_CASCADA, cascada::CADA, None) };
+        }
+        return;
+    }
+    if event == EV_CAPTURESTART {
+        return;
+    }
     if event == EV_MINIMIZEEND || event == EV_FOREGROUND {
         apps::seguir_restauracion();
     }
@@ -435,6 +447,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     dock::TIMER_EDGE => {
                         with_dock(|d| d.vigilar_borde());
                     }
+                    dock::TIMER_CASCADA => {
+                        if !cascada::vigilar() {
+                            let _ = KillTimer(Some(hwnd), dock::TIMER_CASCADA);
+                        }
+                    }
                     dock::TIMER_OVERLAP => {
                         with_dock(|d| d.overlap_timer());
                     }
@@ -547,6 +564,11 @@ fn main() -> windows::core::Result<()> {
                 return Ok(());
             }
         }
+    }
+    // Carpetas en cascada: ayudante que abre el dock mientras se arrastra un archivo.
+    if let Some(i) = args.iter().position(|a| a == "--cascada") {
+        let n = |k: usize| args.get(i + k).and_then(|v| v.parse().ok()).unwrap_or(i32::MIN);
+        return cascada::ayudante(windows::Win32::Foundation::POINT { x: n(1), y: n(2) });
     }
     // Diagnóstico: `liquid-shell --version-json <archivo>` guarda lo que responde GitHub y sale.
     if let Some(i) = args.iter().position(|a| a == "--version-json") {
@@ -663,6 +685,7 @@ fn main() -> windows::core::Result<()> {
         let flags = 0; // WINEVENT_OUTOFCONTEXT
         let ranges = [
             (EV_FOREGROUND, EV_FOREGROUND),
+            (EV_CAPTURESTART, EV_CAPTURESTART),
             (EV_MINIMIZESTART, EV_MINIMIZEEND),
             (EV_CREATE, EV_HIDE),
             (EV_LOCATIONCHANGE, EV_NAMECHANGE),

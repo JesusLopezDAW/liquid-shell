@@ -37,6 +37,9 @@ jobs:
       - name: Abrir liquid-shell y hacer capturas
         shell: pwsh
         run: .\tools\probar-arranque.ps1 -Salida capturas
+      - name: Arrastrar archivos a carpetas en cascada
+        shell: pwsh
+        run: .\tools\probar-cascada.ps1 -Salida capturas
       - uses: actions/upload-artifact@v4
         if: always()
         with:
