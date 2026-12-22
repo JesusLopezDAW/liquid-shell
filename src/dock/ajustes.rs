@@ -24,6 +24,7 @@ pub enum Opt {
     Inicio,
     InicioPropio,
     Atajo,
+    TeclaWin,
     Cascada,
     Escritorios,
     Isla,
@@ -57,7 +58,7 @@ const ROW_H: f32 = 40.0;
 const SEG_H: f32 = 32.0;
 const CARD_R: f32 = 14.0;
 
-const H_ELEMENTOS: f32 = TITLE_H + 9.0 * ROW_H + 8.0;
+const H_ELEMENTOS: f32 = TITLE_H + 10.0 * ROW_H + 8.0;
 const H_SELECTOR: f32 = TITLE_H + SEG_H + 8.0 + 18.0 + 12.0;
 /// Tarjeta de la isla: forma (en una fila) y comportamiento con ventanas maximizadas.
 const H_ISLA: f32 = TITLE_H + SEG_H + 12.0 + 18.0 + SEG_H + 8.0 + 18.0 + 12.0;
@@ -67,15 +68,26 @@ fn h_cuentas(n: usize) -> f32 {
 }
 const H_CONSUMO: f32 = TITLE_H + 3.0 * ROW_H + 8.0 + 60.0 + 8.0 + 18.0 + 12.0;
 
-fn left_h(_n: usize) -> f32 {
-    H_ELEMENTOS + H_ISLA + H_SELECTOR + CC_GAP * 2.0
+fn left_h(n: usize) -> f32 {
+    H_IZQUIERDA + if tema_a_la_derecha(n) { 0.0 } else { CC_GAP + H_SELECTOR }
+}
+const H_IZQUIERDA: f32 = H_ELEMENTOS + CC_GAP + H_ISLA;
+
+/// La tarjeta de Apariencia va en la columna más corta (depende de cuántas cuentas hay): así el panel
+/// cabe en pantallas bajas.
+fn tema_a_la_derecha(n: usize) -> bool {
+    h_derecha(n) < H_IZQUIERDA
 }
 
 /// Tarjeta de pantallas: dock e isla, cada uno con su selector, y una explicación.
 const H_PANTALLAS: f32 = TITLE_H + SEG_H + 10.0 + SEG_H + 8.0 + 18.0 + 12.0;
 
-fn right_h(n: usize) -> f32 {
+fn h_derecha(n: usize) -> f32 {
     h_cuentas(n) + H_PANTALLAS + H_CONSUMO + CC_GAP * 2.0
+}
+
+fn right_h(n: usize) -> f32 {
+    h_derecha(n) + if tema_a_la_derecha(n) { CC_GAP + H_SELECTOR } else { 0.0 }
 }
 
 pub fn settings_h(n: usize, novedades: usize) -> f32 {
@@ -224,7 +236,7 @@ impl Dock {
     pub fn switches_step(&mut self, dt: f32) -> bool {
         let anim = self.cfg.animaciones;
         let mut moving = false;
-        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
+        let mut opts = vec![Opt::Inicio, Opt::InicioPropio, Opt::Atajo, Opt::TeclaWin, Opt::Cascada, Opt::Escritorios, Opt::Isla, Opt::Sistema, Opt::Claude, Opt::Productividad, Opt::Animaciones, Opt::Lupa];
         opts.extend((0..self.cuentas.len().min(255)).map(|i| Opt::Cuenta(i as u8)));
         for o in opts {
             let target = if self.opt_value(o) { 1.0 } else { 0.0 };
@@ -262,6 +274,7 @@ impl Dock {
             Opt::Inicio => self.cfg.inicio,
             Opt::InicioPropio => self.cfg.inicio_propio,
             Opt::Atajo => self.cfg.atajo,
+            Opt::TeclaWin => self.cfg.tecla_win,
             Opt::Cascada => self.cfg.cascada,
             Opt::Escritorios => self.cfg.escritorios,
             Opt::Isla => self.cfg.isla,
@@ -288,6 +301,7 @@ impl Dock {
                     Opt::Inicio => self.cfg.inicio = !self.cfg.inicio,
                     Opt::InicioPropio => self.cfg.inicio_propio = !self.cfg.inicio_propio,
                     Opt::Atajo => self.cfg.atajo = !self.cfg.atajo,
+                    Opt::TeclaWin => self.cfg.tecla_win = !self.cfg.tecla_win,
                     Opt::Cascada => self.cfg.cascada = !self.cfg.cascada,
                     Opt::Escritorios => self.cfg.escritorios = !self.cfg.escritorios,
                     Opt::Isla => self.cfg.isla = !self.cfg.isla,
@@ -414,16 +428,19 @@ impl Dock {
             y = self.draw_novedades(&rt, &brush, l, y, r - l);
             let n = self.cuentas.len();
             let bottom = y + left_h(n).max(right_h(n)) * s;
+            let tema_dcha = tema_a_la_derecha(n);
             let (lx, rx) = (l, l + (COL_W + COL_GAP) * s);
             let cw = COL_W * s;
 
             // --- Columna izquierda ---
             let mut cy = y;
             let rc = self.card(&rt, &brush, lx, cy, cw, H_ELEMENTOS, "Elementos", None);
-            let atajo = if self.atajo_ocupado { "Lo está usando otro programa" } else { "Abre y cierra este menú" };
+            let atajo = if self.atajo_ocupado { "Lo está usando otro programa" } else { "También abre este menú" };
+            let win = if self.win_ocupada { "Lo está usando otro programa" } else { "Pulsada sola, abre este menú" };
             let rows = [
                 (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock"),
                 (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),
+                (Opt::TeclaWin, '\u{E782}', 0x5856D6, "Tecla Windows", win),
                 (Opt::Atajo, '\u{E765}', 0x5E5CE6, "Atajo Alt + Espacio", atajo),
                 (Opt::Cascada, '\u{E8B7}', 0x34C759, "Carpetas en cascada", "Al arrastrar un archivo sobre una"),
                 (Opt::Escritorios, '\u{E7C4}', 0x64D2FF, "Escritorios virtuales", "Un botón, si tienes dos o más"),
@@ -438,13 +455,16 @@ impl Dock {
                     Opt::Productividad => self.cfg.claude,
                     Opt::InicioPropio => self.cfg.inicio,
                     Opt::Atajo => self.cfg.inicio_propio,
+                    Opt::TeclaWin => self.cfg.inicio && self.cfg.inicio_propio,
                     _ => true,
                 });
             }
             cy += (H_ELEMENTOS) * s + gap;
 
             let isla_on = self.cfg.isla;
-            let rc = self.card(&rt, &brush, lx, cy, cw, H_ISLA, "Dynamic Island", None);
+            // La última tarjeta de cada columna llega hasta abajo: las dos acaban a la misma altura.
+            let h_isla = if tema_dcha { (bottom - cy) / s } else { H_ISLA };
+            let rc = self.card(&rt, &brush, lx, cy, cw, h_isla, "Dynamic Island", None);
             // Forma: etiqueta a la izquierda y selector a la derecha.
             let fy = rc.top + TITLE_H * s;
             self.label(&rt, &brush, "Forma", D2D_RECT_F { left: rc.left + 14.0 * s, top: fy, right: rc.left + 120.0 * s, bottom: fy + SEG_H * s }, 12.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
@@ -471,22 +491,9 @@ impl Dock {
             self.small(&rt, &brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, muted);
             cy += H_ISLA * s + gap;
 
-            // La última tarjeta llega hasta abajo: las dos columnas acaban a la misma altura.
-            let h_last = (bottom - cy) / s;
-            let rc = self.card(&rt, &brush, lx, cy, cw, h_last, "Apariencia", None);
-            let sel = match self.cfg.tema {
-                Tema::Oscuro => 0,
-                Tema::Claro => 1,
-                Tema::Auto => 2,
-            };
-            let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + TITLE_H * s, right: rc.right - 14.0 * s, bottom: rc.top + (TITLE_H + SEG_H) * s };
-            self.segmented(&rt, &brush, segr, Seg::Tema, &["Oscuro", "Claro", "Automático"], sel, true);
-            let desc = match self.cfg.tema {
-                Tema::Auto => "Sigue el modo de las apps de Windows",
-                Tema::Claro => "Cristal blanco; la isla sigue siendo negra",
-                Tema::Oscuro => "Cristal ahumado, como hasta ahora",
-            };
-            self.small(&rt, &brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, muted);
+            if !tema_dcha {
+                self.draw_apariencia(&rt, &brush, lx, cy, cw, (bottom - cy) / s);
+            }
 
             // --- Columna derecha ---
             let mut cy = y;
@@ -494,6 +501,10 @@ impl Dock {
             cy += h_cuentas(self.cuentas.len()) * s + gap;
             self.draw_pantallas(&rt, &brush, rx, cy, cw);
             cy += H_PANTALLAS * s + gap;
+            if tema_dcha {
+                self.draw_apariencia(&rt, &brush, rx, cy, cw, H_SELECTOR);
+                cy += H_SELECTOR * s + gap;
+            }
             let h_last = (bottom - cy) / s;
             let rc = self.card(&rt, &brush, rx, cy, cw, h_last, "Consumo", None);
             let rows = [
@@ -611,6 +622,25 @@ impl Dock {
             self.resize_panel();
             self.draw_panel();
         }
+    }
+
+    /// Apariencia: el tema.
+    fn draw_apariencia(&mut self, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, h: f32) {
+        let s = self.scale_dpi;
+        let rc = self.card(rt, brush, x, y, w, h, "Apariencia", None);
+        let sel = match self.cfg.tema {
+            Tema::Oscuro => 0,
+            Tema::Claro => 1,
+            Tema::Auto => 2,
+        };
+        let segr = D2D_RECT_F { left: rc.left + 14.0 * s, top: rc.top + TITLE_H * s, right: rc.right - 14.0 * s, bottom: rc.top + (TITLE_H + SEG_H) * s };
+        self.segmented(rt, brush, segr, Seg::Tema, &["Oscuro", "Claro", "Automático"], sel, true);
+        let desc = match self.cfg.tema {
+            Tema::Auto => "Sigue el modo de las apps de Windows",
+            Tema::Claro => "Cristal blanco; la isla sigue siendo negra",
+            Tema::Oscuro => "Cristal ahumado, como hasta ahora",
+        };
+        self.small(rt, brush, desc, D2D_RECT_F { top: segr.bottom + 8.0 * s, bottom: segr.bottom + 26.0 * s, ..segr }, ink(0.58));
     }
 
     /// Pantallas: dónde salen el dock y la isla (todas, la principal o una en concreto).

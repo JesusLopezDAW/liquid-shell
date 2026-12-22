@@ -64,6 +64,8 @@ pub const TIMER_OVERLAP: usize = 12;
 pub const TIMER_CASCADA: usize = 14;
 /// Atajo de teclado del menú de inicio (`WM_HOTKEY`).
 const ATAJO_INICIO: i32 = 1;
+/// La tecla Windows sola (ver `tecla_win`).
+const ATAJO_WIN: i32 = 2;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
@@ -323,6 +325,7 @@ pub struct Dock {
     arrastre_app: Option<(String, Instant, bool)>,
     /// Alt+Espacio está pedido, pero ya lo tiene otro programa.
     atajo_ocupado: bool,
+    win_ocupada: bool,
     /// Volver a mirar el aviso de versión nueva al salir de un juego.
     repetir_aviso: bool,
     pub own_pid: u32,
@@ -488,6 +491,7 @@ impl Dock {
             overlap_pendiente: false,
             modo_juego: false,
             atajo_ocupado: false,
+            win_ocupada: false,
             arrastre_app: None,
             repetir_aviso: false,
             own_pid,
@@ -818,18 +822,23 @@ impl Dock {
         !iguales
     }
 
-    /// Pide a Windows el atajo Alt+Espacio (o lo suelta: apagado, o para un juego que lo use).
+    /// Pide a Windows los atajos del menú de inicio, Alt+Espacio y la tecla Windows (o los suelta:
+    /// apagados, o con un juego delante).
     pub fn registrar_atajo(&mut self) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_SPACE};
         let h = Some(self.main_hwnd);
         unsafe {
             let _ = UnregisterHotKey(h, ATAJO_INICIO);
             let quiere = self.cfg.atajo && self.cfg.inicio_propio && !self.modo_juego;
             self.atajo_ocupado = quiere && RegisterHotKey(h, ATAJO_INICIO, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err();
+            let _ = UnregisterHotKey(h, ATAJO_WIN);
+            let quiere = self.cfg.tecla_win && self.cfg.inicio && self.cfg.inicio_propio && !self.modo_juego;
+            self.win_ocupada = quiere && RegisterHotKey(h, ATAJO_WIN, MOD_WIN | MOD_NOREPEAT, crate::tecla_win::TECLA.0 as u32).is_err();
+            crate::tecla_win::poner(quiere && !self.win_ocupada);
         }
     }
 
-    /// Alt+Espacio: menú de inicio en la pantalla donde está el ratón (si tiene dock).
+    /// Alt+Espacio o la tecla Windows: menú de inicio en la pantalla donde está el ratón (si tiene dock).
     pub fn atajo_inicio(&mut self) {
         if !self.panel.visible() {
             let mut p = POINT::default();

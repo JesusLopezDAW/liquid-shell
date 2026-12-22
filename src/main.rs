@@ -31,6 +31,7 @@ mod panel;
 mod preview;
 mod sysinfo;
 mod taskbar;
+mod tecla_win;
 mod tooltip;
 mod tray;
 mod usage;

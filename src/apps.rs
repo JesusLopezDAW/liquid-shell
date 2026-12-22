@@ -457,7 +457,7 @@ pub fn hotkey(keys: &[VIRTUAL_KEY]) {
     let mk = |vk: VIRTUAL_KEY, up: bool| {
         let ext = if (0x21..=0x28).contains(&vk.0) || vk.0 == 0x5B { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
         let flags = if up { ext | KEYEVENTF_KEYUP } else { ext };
-        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } }
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, dwExtraInfo: crate::tecla_win::NUESTRA, ..Default::default() } } }
     };
     let mut inputs: Vec<INPUT> = keys.iter().map(|&k| mk(k, false)).collect();
     inputs.extend(keys.iter().rev().map(|&k| mk(k, true)));

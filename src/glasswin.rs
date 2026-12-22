@@ -74,7 +74,7 @@ pub struct Comp {
     pub factory: ID2D1Factory1,
     gdev: CompositionGraphicsDevice,
     d3d: ID3D11Device,
-    _d2d_device: ID2D1Device,
+    d2d: ID2D1Device,
     _queue: DispatcherQueueController,
 }
 
@@ -94,7 +94,7 @@ impl Comp {
             let d2d_device = factory.CreateDevice(&dxgi)?;
             let interop: ICompositorInterop = compositor.cast()?;
             let gdev = interop.CreateGraphicsDevice(&d2d_device)?;
-            Ok(Self { compositor, factory, gdev, d3d, _d2d_device: d2d_device, _queue: queue })
+            Ok(Self { compositor, factory, gdev, d3d, d2d: d2d_device, _queue: queue })
         }
     }
 
@@ -104,12 +104,18 @@ impl Comp {
         GPU_PERDIDA.get() || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
     }
 
-    /// El controlador gráfico guarda para reutilizar la memoria de lo último que se dibujó: se le
-    /// pide que la suelte. Solo al cerrar un panel; lo que haga falta se vuelve a crear solo.
+    /// Direct2D, el controlador gráfico y los montones de Windows guardan para reutilizar la memoria
+    /// de lo último que se hizo: se les pide que la suelten. Solo al cerrar un panel; lo que haga
+    /// falta se vuelve a crear solo.
     pub fn soltar_memoria(&self) {
+        use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+        unsafe { self.d2d.ClearResources(0) };
         if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
             unsafe { d.Trim() };
         }
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: versión 1, sin opciones.
+        let todos = [1u32, 0];
+        let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&todos as *const _ as _), size_of_val(&todos)) };
     }
 
     /// Crea otro dispositivo gráfico y se lo da a la composición. Las ventanas y superficies siguen
@@ -121,7 +127,7 @@ impl Comp {
             let d2d_device = self.factory.CreateDevice(&dxgi)?;
             self.gdev.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&d2d_device)?;
             self.d3d = d3d;
-            self._d2d_device = d2d_device;
+            self.d2d = d2d_device;
         }
         GPU_PERDIDA.set(false);
         Ok(())

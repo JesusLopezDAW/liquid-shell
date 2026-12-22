@@ -47,7 +47,7 @@ Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja,
 - Magnificación al pasar el ratón, como en macOS. Se esconde cuando una ventana lo tapa.
 - Reordena arrastrando; clic derecho para abrir, fijar, cambiar de ventana o cerrar.
 - CPU y RAM en anillos; reloj con calendario y festivos.
-- **Menú de inicio propio**: apps, archivos, cuentas y acciones desde un buscador. Con Alt + Espacio si lo activas en Configuración.
+- **Menú de inicio propio**: apps, archivos, cuentas y acciones desde un buscador. Se abre con la tecla Windows y, si lo activas en Configuración, con Alt + Espacio.
 - **Carpetas en cascada**: para un archivo arrastrado sobre una carpeta y salen sus subcarpetas en menús, como en macOS.
 - **Escritorios virtuales**: con dos o más, un botón para ver en cuál estás, cambiar, crear y cerrar.
 

@@ -64,7 +64,19 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 4. Dock escondido: sale igual de rápido al llevar el ratón abajo, y la isla arriba.
 5. Memoria y CPU en Configuración, frente a la 0.2.8.
 
-## v0.2.12 (sin publicar: falta verla en el PC de casa)
+## v0.2.13 (sin publicar: falta verla en el PC de casa)
+
+- **La tecla Windows abre nuestro menú** (`src/tecla_win.rs`) si se pulsa sola; las combinaciones (Win + E, Win + D…) siguen igual. Se quita con un juego delante. Interruptor en Configuración, encendido de serie.
+- **Configuración** cabe en pantallas bajas: Apariencia va en la columna más corta.
+- **Memoria**: al cerrar un panel también sueltan la suya Direct2D y los montones de Windows.
+
+### Qué mirar en pantalla
+
+1. Tecla Windows en las dos pantallas, con una ventana normal y con una de administrador delante (el Administrador de tareas), y después de bloquear con Win + L.
+2. Win + E, Win + D, Win + Mayús + S y Win + flechas.
+3. La memoria tras un rato de uso (la 0.2.12 llegó a 80 MB a los 11 minutos).
+
+## v0.2.12 (publicada el 22 de diciembre)
 
 - **Carpetas en cascada** (`src/cascada.rs`): al parar un archivo arrastrado sobre una carpeta del escritorio o del Explorador sale un menú con sus subcarpetas, y cada una abre las suyas. El dock solo detecta el arrastre; los menús los pone un ayudante (`--cascada`) sin permisos de administrador, porque Windows no deja soltar archivos del Explorador en un programa elevado. Se cierra al soltar.
 - **Arrastrar sobre el dock**: al parar un archivo medio segundo sobre una app abierta sale su ventana, para soltarlo en ella.
@@ -84,7 +96,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 
 1. **Cursor congelado en la segunda pantalla**: por confirmar con unos días de uso. La foto de Jesus (22 dic) enseña dos flechas: la de la segunda pantalla se queda dibujada y quieta, y el ratón sigue funcionando sin verse allí. Hipótesis: el [fallo del controlador de AMD](https://github.com/GPUOpen-Drivers/AMD-Gfx-Drivers/issues/123) (desde la 26.9.2, también con RX 9070 XT) cuando una ventana ocupa la pantalla entera; al esconder la barra de Windows, una maximizada la ocupa, y en su segunda pantalla no había nada nuestro encima. Arreglo: una línea de 1 píxel casi invisible en cada pantalla (`src/linea.rs`). Con una línea de prueba le fue bien. No lo arregló darle el foco a la ventana después de restaurarla (0.2.9 y 0.2.10). Descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true). Un vídeo o juego a pantalla completa sigue expuesto al fallo de AMD: ahí la línea se esconde. Si vuelve, siguiente paso: actualizar el controlador o desactivar MPO, siempre preguntándole antes.
 2. **Menú de inicio propio**: hecho, falta que lo pruebe Jesus y ajustar lo que pida.
-3. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU). La 0.2.11, una hora el 22 de diciembre: 71-75 MB sin subida continua y 0,5 % de un núcleo en reposo. En la 0.2.12 el panel cerrado suelta la memoria de su dibujo; falta medirlo en su PC y, si sigue alta, comparar con la 0.2.8 en las mismas condiciones.
+3. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU). La 0.2.11, una hora el 22 de diciembre: 71-75 MB sin subida continua y 0,5 % de un núcleo en reposo. La 0.2.12, 60 MB al arrancar y 80 a los 11 minutos de uso. En la 0.2.13 un panel cerrado suelta más memoria; falta medirlo en su PC y, si sigue alta, comparar con la 0.2.8 en las mismas condiciones.
 4. Lo que tiene Seelen y aún no: más atajos de teclado, temas, idiomas.
 5. Widgets de escritorio, y eventos en el calendario (falta decidir de qué cuenta).
 6. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.

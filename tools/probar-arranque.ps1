@@ -24,6 +24,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -122,6 +124,20 @@ if ($dock) {
             Teclas '% '; Start-Sleep 1
             if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-atajo'; throw "Alt+Espacio: el menú tenía que quedar abierto = $abierto" }
         }
+        # La tecla Windows sola abre y cierra el nuestro (y se puede escribir en él); Win + E sigue siendo del Explorador.
+        foreach ($abierto in $true, $false) {
+            [W]::Teclas(0x5B); Start-Sleep 1
+            if ($abierto) { Teclas '12*4'; Captura '3h-tecla-windows' }
+            if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-tecla-windows'; throw "tecla Windows: el menú tenía que quedar abierto = $abierto" }
+            if ($abierto) { Teclas '^a' '^c'; Comprobar 'escribir tras la tecla Windows' '12*4' }
+        }
+        $antes = (New-Object -ComObject Shell.Application).Windows().Count
+        [W]::Teclas(0x5B, 0x45); Start-Sleep 4
+        $luego = (New-Object -ComObject Shell.Application).Windows()
+        if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -or $luego.Count -le $antes) { Captura 'fallo-win-e'; throw 'Win + E ya no abre el Explorador' }
+        $luego | ForEach-Object { $_.Quit() }; Start-Sleep 1
+        [W]::SetForegroundWindow($app) | Out-Null
+        if ([W]::GetAsyncKeyState(0x5B) -lt 0) { throw 'la tecla Windows se ha quedado pulsada' }
     }
     Vivo 'menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
