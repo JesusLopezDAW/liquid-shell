@@ -240,7 +240,7 @@ if ($env:GITHUB_ACTIONS) {
     Teclas '{ESC}'; Start-Sleep 1
     [W]::Teclas(0x5B); Start-Sleep 3; Captura '8e-inicio-ingles'; Teclas '{ESC}'
     $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
-    Mover ($dock.R - 66) ($dock.B - 28); Start-Sleep 1; Clic 2 4; Start-Sleep 1; Captura '8f-calendario-ingles'; Teclas '{ESC}'
+    Mover ($dock.R - 66) ($dock.B - 48); Start-Sleep 1; Clic 2 4; Start-Sleep 1; Captura '8f-calendario-ingles'; Teclas '{ESC}'
     Vivo 'widgets'
     Get-Content (Join-Path (Split-Path $ajustes) 'widgets.txt')
     Start-Process $Exe -ArgumentList '--quit' -Wait

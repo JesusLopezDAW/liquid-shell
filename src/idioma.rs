@@ -248,7 +248,7 @@ const TEXTOS: &[(&str, &str)] = &[
     ("Sin ellas, todo cambia al instante", "Without them, everything is instant"),
     ("Lupa del dock", "Dock magnifier"),
     ("Los iconos crecen bajo el ratón", "Icons grow under the mouse"),
-    ("CPU y RAM cada", "CPU and RAM every"),
+    ("CPU y RAM cada", "Refresh every"),
     ("Menos gasto", "Uses less"),
     ("Memoria", "Memory"),
     ("Media desde que arrancó: {} % de CPU", "Average since start: {} % CPU"),

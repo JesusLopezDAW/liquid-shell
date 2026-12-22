@@ -306,7 +306,7 @@ fn parse_line(line: &str, folder: &str, nombres: &mut Nombres) -> Option<Rec> {
     Some(Rec {
         key,
         ts: u32::try_from(ts).ok()?,
-        model: nombres.numero(msg.get("model").and_then(|x| x.as_str()).unwrap_or("?")),
+        model: nombres.numero(msg.get("model").and_then(|x| x.as_str()).unwrap_or("?").trim_start_matches("claude-")),
         project: nombres.proyecto(o.get("cwd").and_then(|x| x.as_str()).unwrap_or(""), folder),
         inp: num("input_tokens"),
         out: num("output_tokens"),
@@ -491,7 +491,7 @@ impl Collector {
         let top = |m: &HashMap<u16, u64>, n: usize| {
             let mut v: Vec<(&u16, &u64)> = m.iter().collect();
             v.sort_by(|a, b| b.1.cmp(a.1));
-            Value::Array(v.into_iter().take(n).map(|(k, x)| json!([nombres.texto(*k).trim_start_matches("claude-"), x])).collect())
+            Value::Array(v.into_iter().take(n).map(|(k, x)| json!([nombres.texto(*k), x])).collect())
         };
 
         let mut seen: HashSet<u64> = HashSet::new();
@@ -909,6 +909,10 @@ mod tests {
         let r = parse_line(l, "a-tienda", &mut n).unwrap();
         assert_eq!((r.ts, r.inp, r.out, r.cache), (60, 3, 4, 5));
         assert_eq!(n.texto(r.project), "tienda");
+        // El «claude-» sobra en los modelos, pero no en un proyecto que se llame así.
+        assert_eq!(n.texto(r.model), "x");
+        let de_claude = n.proyecto("/a/claude-web", "-a-claude-web");
+        assert_eq!(n.texto(de_claude), "claude-web");
         assert_eq!(size_of::<Rec>(), 32);
         assert_eq!(parse_line(l, "a-tienda", &mut n).unwrap().key, r.key);
         assert!(parse_line("{\"usage\"", "a", &mut n).is_none());
