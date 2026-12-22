@@ -420,7 +420,7 @@ impl Dock {
             // --- Columna izquierda ---
             let mut cy = y;
             let rc = self.card(&rt, &brush, lx, cy, cw, H_ELEMENTOS, "Elementos", None);
-            let atajo = if self.atajo_ocupado { "Lo usa otro programa: ciérralo o apágalo ahí" } else { "Abre y cierra el menú de inicio propio" };
+            let atajo = if self.atajo_ocupado { "Lo está usando otro programa" } else { "Abre y cierra este menú" };
             let rows = [
                 (Opt::Inicio, '\u{E80F}', 0x0078D4, "Botón de inicio", "A la izquierda del dock"),
                 (Opt::InicioPropio, '\u{E71D}', 0x30B0C7, "Menú de inicio propio", "Apagado, abre el de Windows"),
