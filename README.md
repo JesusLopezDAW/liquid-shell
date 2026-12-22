@@ -47,6 +47,9 @@ Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja,
 - Magnificación al pasar el ratón, como en macOS. Se esconde cuando una ventana lo tapa.
 - Reordena arrastrando; clic derecho para abrir, fijar, cambiar de ventana o cerrar.
 - CPU y RAM en anillos, reloj y fecha.
+- **Menú de inicio propio**: apps, archivos, cuentas y acciones desde un buscador. Con Alt + Espacio si lo activas en Configuración.
+- **Carpetas en cascada**: para un archivo arrastrado sobre una carpeta y salen sus subcarpetas en menús, como en macOS.
+- **Escritorios virtuales**: con dos o más, un botón para ver en cuál estás, cambiar, crear y cerrar.
 
 ### Dynamic Island
 - **Cerrada**: integrada en el borde superior; muestra a Claude trabajando con el tiempo que lleva, lo que suena (carátula y ecualizador) o tu uso de Claude, con transiciones animadas.

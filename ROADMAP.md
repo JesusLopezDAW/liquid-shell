@@ -37,7 +37,7 @@
 - **Actualizaciones automáticas** (`src/actualizar.rs`): GitHub Releases al minuto de arrancar y cada 6 h, aviso con botón en la isla, tarjeta en Configuración y botón de cristal en el dock; el instalador acepta `--actualizar`, se lanza fuera de la tarea programada y un `cmd` vigila para volver a arrancar liquid-shell. Diario en `%TEMP%\liquid-shell-instalacion.log`. Diagnóstico: `liquid-shell --version-json archivo`.
 - Arreglos: Discord (apps de Squirrel) ya no sale dos veces; el menú Inicio no añade iconos; el panel de la bandeja no se cierra bajo el menú de clic derecho; "Toda la semana" vuelve al día actual; el reloj abre y cierra el calendario (Win+N); cursor de texto visible en fondos oscuros; liquid-shell y el instalador ya no fallan al cerrarse (salen con `TerminateProcess`); traer ventanas sin `AttachThreadInput`, sin teclas simuladas y sin el modo Alt+Tab (dejaban el cursor invisible); isla con "+N" si trabajan varias sesiones de Claude.
 
-## Revisión general (21 diciembre 2026, sin publicar)
+## Revisión general (v0.2.11, 22 diciembre 2026)
 
 Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas, arranque con capturas). **Falta verla en el PC de casa**, con dos pantallas y tarjeta gráfica de verdad.
 
@@ -64,13 +64,25 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 4. Dock escondido: sale igual de rápido al llevar el ratón abajo, y la isla arriba.
 5. Memoria y CPU en Configuración, frente a la 0.2.8.
 
+## v0.2.12 (sin publicar: falta verla en el PC de casa)
+
+- **Carpetas en cascada** (`src/cascada.rs`): al parar un archivo arrastrado sobre una carpeta del escritorio o del Explorador sale un menú con sus subcarpetas, y cada una abre las suyas. El dock solo detecta el arrastre; los menús los pone un ayudante (`--cascada`) sin permisos de administrador, porque Windows no deja soltar archivos del Explorador en un programa elevado. Se cierra al soltar.
+- **Atajo Alt + Espacio** para el menú de inicio propio. Apagado de serie, porque en Windows abre el menú de la ventana. Con un juego delante se suelta.
+- **Escritorios virtuales** (`src/escritorios.rs`): con dos o más sale un botón en el dock con el número y un punto por cada uno; pulsar pasa al siguiente y el clic derecho los lista, crea o cierra. Se leen del registro, con un hilo dormido que espera al cambio.
+- **Instalador más pequeño**: el icono de 256 px va en PNG.
+
+### Qué mirar en pantalla
+
+1. Arrastrar un archivo sobre una carpeta, en el escritorio y en el Explorador, también en la segunda pantalla y copiando con Ctrl.
+2. Crear un segundo escritorio (Win+Ctrl+D) y cambiar con el botón del dock.
+3. Alt + Espacio, después de activarlo en Configuración.
+
 ## Pendiente (en orden)
 
 1. **Cursor congelado en la segunda pantalla**: por confirmar con unos días de uso. La foto de Jesus (22 dic) enseña dos flechas: la de la segunda pantalla se queda dibujada y quieta, y el ratón sigue funcionando sin verse allí. Hipótesis: el [fallo del controlador de AMD](https://github.com/GPUOpen-Drivers/AMD-Gfx-Drivers/issues/123) (desde la 26.9.2, también con RX 9070 XT) cuando una ventana ocupa la pantalla entera; al esconder la barra de Windows, una maximizada la ocupa, y en su segunda pantalla no había nada nuestro encima. Arreglo: una línea de 1 píxel casi invisible en cada pantalla (`src/linea.rs`). Con una línea de prueba le fue bien. No lo arregló darle el foco a la ventana después de restaurarla (0.2.9 y 0.2.10). Descartado: nuestros cursores, AttachThreadInput, teclas simuladas, SwitchToThisWindow(true). Un vídeo o juego a pantalla completa sigue expuesto al fallo de AMD: ahí la línea se esconde. Si vuelve, siguiente paso: actualizar el controlador o desactivar MPO, siempre preguntándole antes.
 2. **Menú de inicio propio**: hecho, falta que lo pruebe Jesus y ajustar lo que pida.
-3. **Menú de carpetas en cascada** al arrastrar un archivo sobre una carpeta (idea de su captura; sin valorar aún).
-4. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
-5. Lo que tiene Seelen y aún no: escritorios virtuales, lanzador de apps (buscador), atajos de teclado, temas, idiomas.
-6. Calendario y widgets de escritorio.
-7. Reducir el tamaño del instalador (icono de 256 px en PNG dentro del .ico).
-8. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.
+3. Medir el consumo con calma en su PC (el 15 de diciembre: ~64-67 MB y 0,2-0,5 % de CPU).
+4. Lo que tiene Seelen y aún no: más atajos de teclado, temas, idiomas.
+5. Calendario y widgets de escritorio.
+6. Abrir una app del dock al parar un archivo arrastrado sobre su icono, para soltarlo en su ventana.
+7. Pendientes menores: crédito mensual de API (no disponible con el login de Claude Code); Vanguard y apps que no vuelven a registrar su icono de bandeja hasta reiniciarse.

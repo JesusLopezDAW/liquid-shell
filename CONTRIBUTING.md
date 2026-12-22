@@ -36,6 +36,9 @@ Consejos:
 | `src/dock/island.rs` | Dynamic Island |
 | `src/usage.rs`, `src/claude.rs` | Uso y límites de Claude |
 | `src/activity.rs` | Sesiones de Claude Code y Codex, micrófono/cámara |
+| `src/dock/inicio.rs`, `src/campo.rs` | Menú de inicio propio y su cuadro de texto |
+| `src/cascada.rs` | Carpetas en cascada al arrastrar un archivo |
+| `src/escritorios.rs` | Escritorios virtuales |
 | `src/tray.rs` | Bandeja del sistema (ventana `Shell_TrayWnd` propia que reenvía a explorer) |
 | `src/media.rs`, `src/audio.rs`, `src/control.rs` | Música, sonido y centro de control |
 | `src/glasswin.rs`, `src/gfx.rs` | Cristal (Windows.UI.Composition) y dibujo (Direct2D) |
