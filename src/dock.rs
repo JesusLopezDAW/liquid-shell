@@ -128,6 +128,8 @@ enum PanelKind {
 enum Hit {
     /// Color de acento (Configuración › Apariencia).
     Acento(usize),
+    /// Los widgets del escritorio, a su columna.
+    OrdenarWidgets,
     MediaPrev,
     MediaPlay,
     MediaNext,
@@ -350,6 +352,11 @@ pub struct Dock {
     comp: Comp,
     /// Widgets del escritorio (vacío si están apagados).
     widgets: Vec<widgets::Widget>,
+    /// Lo guardado de cada uno (`widgets.txt`) y el del último clic derecho.
+    wid_guardado: widgets::Guardados,
+    wid_menu: usize,
+    /// Apartado abierto de la Configuración.
+    aj_pagina: usize,
     glass: GlassWindow,
     bitmaps: HashMap<String, Option<ID2D1Bitmap>>,
     tip: Tooltip,
@@ -523,6 +530,9 @@ impl Dock {
             comp,
             glass,
             widgets: Vec::new(),
+            wid_guardado: widgets::cargar(),
+            wid_menu: 0,
+            aj_pagina: 0,
             bitmaps: HashMap::new(),
             tip,
             panel,
@@ -3867,7 +3877,7 @@ impl Dock {
                 self.volume = crate::audio::get();
                 self.draw_panel();
             }
-            Hit::Opt(_) | Hit::Seg(..) | Hit::Acento(_) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
+            Hit::Opt(_) | Hit::Seg(..) | Hit::OrdenarWidgets | Hit::Acento(_) | Hit::AccLogin | Hit::AccLogout | Hit::AcctColor(_) | Hit::AcctLogin(_) | Hit::AcctRename(_) | Hit::AddClaude | Hit::AddCodex | Hit::Actualizar => self.settings_action(h),
             Hit::OpenSettings => {
                 let i = self.items.iter().position(|it| it.kind == Kind::Tray).unwrap_or(usize::MAX);
                 self.open_settings(i);

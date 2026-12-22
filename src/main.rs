@@ -22,6 +22,7 @@ mod cuenta;
 mod cuentas;
 mod cursor;
 mod medidor;
+mod fondo;
 mod icons;
 mod idioma;
 mod jumplist;
@@ -544,6 +545,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if msg != WM_SETTINGCHANGE || d.pantallas_cambiaron() {
                         d.rehacer_pantallas();
                         d.widgets_colocar();
+                        d.widgets_mirar_fondo();
+                    }
+                    if msg == WM_SETTINGCHANGE && wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                        d.widgets_mirar_fondo();
                     }
                     d.apply_theme(); // por si el tema es "Automático" y Windows cambió de modo
                 });

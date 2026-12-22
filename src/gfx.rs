@@ -304,6 +304,25 @@ pub fn linear(rt: &ID2D1RenderTarget, a: Vector2, b: Vector2, stops: &[(f32, D2D
     }
 }
 
+/// Cristal casi invisible de los widgets transparentes: un reflejo arriba y un canto de luz fino.
+pub fn cristal_fino(rt: &ID2D1RenderTarget, w: f32, h: f32, radius: f32, s: f32) {
+    let rr = |inset: f32| D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: inset, top: inset, right: w - inset, bottom: h - inset },
+        radiusX: (radius - inset).max(0.0),
+        radiusY: (radius - inset).max(0.0),
+    };
+    let blanco = |a: f32| color(1.0, 1.0, 1.0, a);
+    let top = Vector2 { X: 0.0, Y: 0.0 };
+    unsafe {
+        if let Some(b) = linear(rt, top, Vector2 { X: 0.0, Y: h }, &[(0.0, blanco(0.16)), (0.5, blanco(0.05)), (1.0, blanco(0.08))]) {
+            rt.FillRoundedRectangle(&rr(0.0), &b);
+        }
+        if let Some(b) = linear(rt, top, Vector2 { X: w * 0.6, Y: h * 1.2 }, &[(0.0, blanco(0.70)), (0.35, blanco(0.22)), (0.7, blanco(0.14)), (1.0, blanco(0.40))]) {
+            rt.DrawRoundedRectangle(&rr(0.6 * s), &b, 1.2 * s, None);
+        }
+    }
+}
+
 /// Pinta el cuerpo de cristal líquido sobre el desenfoque de DWM:
 /// cuerpo translúcido, brillo superior, sombra interior inferior y un borde de luz que es
 /// intenso arriba a la izquierda y se apaga hacia abajo, como el canto de un vidrio grueso.

@@ -68,8 +68,9 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 
 - **La tecla Windows abre nuestro menú** (`src/tecla_win.rs`) si se pulsa sola; las combinaciones (Win + E, Win + D…) siguen igual. Se quita con un juego delante. Interruptor en Configuración, encendido de serie.
 - **Win + 1 a 9** van a las apps del dock (abren, traen o minimizan), por el mismo camino.
-- **Color de acento** a elegir entre ocho (`gfx::ACENTOS`), en Configuración › Apariencia, que va en la columna más corta.
-- **Widgets del escritorio** (`src/dock/widgets.rs`): reloj con el festivo que viene, CPU y RAM, y Claude. Apagados de serie. Van justo encima del escritorio, se arrastran y el clic derecho elige cuáles salen.
+- **Color de acento** a elegir entre ocho (`gfx::ACENTOS`), en Configuración › Apariencia.
+- **Widgets del escritorio** (`src/dock/widgets.rs`): reloj con el festivo que viene, CPU y RAM, y Claude. Apagados de serie. Van justo encima del escritorio y se arrastran; el tamaño se cambia tirando de la esquina, con el clic derecho o en Configuración. De serie son transparentes y las letras van en blanco o en negro según lo claro que sea el fondo ahí (`src/fondo.rs`); también hay cristal esmerilado y oscuro.
+- **Configuración por apartados** (`src/dock/ajustes.rs`, `PAGINAS`): barra lateral con Apariencia, Dock, Inicio, Dynamic Island, Widgets, Claude y cuentas, y Consumo. Lo pidió Jesus: todo junto era un lío.
 - **Inglés** (`src/idioma.rs`): el de Windows o a elegir arriba en Configuración. Traduce al dibujar, con una lista; una frase que falte sale en español. El instalador y la ventana para añadir cuentas siguen solo en español.
 - **Buscador**: páginas de la Configuración de Windows («auriculares», «desinstalar») y cambio de unidades («10 km a millas») en `src/dock/buscador.rs`.
 - **Ratón en el dock**: la rueda cambia el volumen (se ve en la isla; se quita en Configuración) y el botón central abre otra ventana de la app.
@@ -81,7 +82,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 2. Win + E, Win + D, Win + Mayús + S y Win + flechas.
 3. La memoria tras un rato de uso (la 0.2.12 llegó a 80 MB a los 11 minutos).
 4. Win + 1 a 9 con apps abiertas, cerradas y minimizadas.
-5. Los widgets: encenderlos, moverlos a la segunda pantalla, Win + D y volver, y reiniciar.
+5. Los widgets: encenderlos, moverlos a la segunda pantalla, cambiarles el tamaño, los tres cristales, Win + D y volver, y reiniciar.
 6. Los colores de acento con el tema claro, y Configuración en inglés.
 7. Rueda sobre el dock y la isla, y botón central en una app.
 

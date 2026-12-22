@@ -12,7 +12,7 @@ use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice, CompositionRoundedRectangleGeometry, Compositor,
-    ContainerVisual,
+    ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Direct2D::{
@@ -143,6 +143,7 @@ pub struct GlassWindow {
     surface_interop: ICompositionDrawingSurfaceInterop,
     size: (i32, i32),
     veil: CompositionColorBrush,
+    desenfoque: SpriteVisual,
     /// Velo del modo oscuro; el del claro se deriva de él (misma opacidad, algo más densa).
     dark_tint: Color,
 }
@@ -200,7 +201,7 @@ impl GlassWindow {
             children.InsertAtTop(&content)?;
 
             let surface_interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0), veil: veil_brush, dark_tint: tint })
+            Ok(Self { _target: target, root, geo, surface, surface_interop, size: (0, 0), veil: veil_brush, desenfoque: backdrop, dark_tint: tint })
         }
     }
 
@@ -208,6 +209,17 @@ impl GlassWindow {
     pub fn apply_theme(&self) {
         let c = if crate::gfx::is_light() { light_tint(self.dark_tint) } else { self.dark_tint };
         let _ = self.veil.SetColor(c);
+    }
+
+    /// Velo a medida, con el desenfoque de detrás o sin él (`None`: el del tema, desenfocado).
+    pub fn velo(&self, velo: Option<(Color, bool)>) {
+        let _ = self.desenfoque.SetIsVisible(velo.is_none_or(|v| v.1));
+        match velo {
+            Some((c, _)) => {
+                let _ = self.veil.SetColor(c);
+            }
+            None => self.apply_theme(),
+        }
     }
 
     /// Ajusta superficie y recorte al tamaño de la ventana.

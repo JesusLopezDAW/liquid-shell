@@ -1,8 +1,12 @@
 //! Widgets del escritorio: reloj, CPU y RAM, y uso de Claude. Apagados de serie.
 //!
 //! Cada uno es una ventana de cristal que vive justo encima del escritorio, debajo de todas las
-//! demás. Se mueven arrastrándolos y el clic derecho elige cuáles salen. No tienen temporizador:
-//! aprovechan el del dock, y solo se repintan si cambia algo de lo que enseñan y no están tapados.
+//! demás. Se mueven arrastrándolos, cambian de tamaño tirando de la esquina de abajo a la derecha y el
+//! clic derecho elige cuáles salen. No tienen temporizador: aprovechan el del dock, y solo se repintan
+//! si cambia algo de lo que enseñan y no están tapados.
+//!
+//! De serie son transparentes: se ve el fondo tal cual y el texto va en blanco o en negro según lo
+//! claro que sea ahí (ver `fondo`).
 
 use std::cell::Cell;
 
@@ -29,16 +33,31 @@ const QUE_MENU: usize = 0;
 const QUE_ABRIR: usize = 1;
 const QUE_MOVIDO: usize = 2;
 const QUE_ESCALA: usize = 3;
+const QUE_TAMANO: usize = 4;
+const QUE_FONDO: usize = 5;
 
-/// Opciones del menú: una por widget y las dos de abajo.
+/// Opciones del menú: una por widget, los tamaños y las de abajo.
 pub const CMD_WIDGETS: usize = 2100;
+const CMD_TAMANO: usize = CMD_WIDGETS + 3;
+const CMD_AJUSTES: usize = CMD_WIDGETS + 7;
 const CMD_ORDENAR: usize = CMD_WIDGETS + 8;
 const CMD_APAGAR: usize = CMD_WIDGETS + 9;
 
 const CLASS: PCWSTR = w!("LiquidShellWidget");
+/// Lado del tamaño normal, para el que está pensado el dibujo; los demás son el mismo a escala.
 const LADO: f32 = 168.0;
+/// En los pequeños las letras a escala no se leerían: llevan un dibujo propio, con menos cosas.
+const LADO_CHICO: f32 = 120.0;
+const HASTA_CHICO: f32 = 140.0;
+/// Tamaños con nombre. Tirando de la esquina vale cualquiera entre `LADO_MIN` y `LADO_MAX`.
+pub const TAMANOS: [(&str, f32); 3] = [("Pequeño", LADO_CHICO), ("Mediano", LADO), ("Grande", 232.0)];
+const LADO_MIN: f32 = 112.0;
+const LADO_MAX: f32 = 320.0;
+/// Esquina de la que se tira.
+const ESQUINA: i32 = 22;
+/// A partir de esta claridad del fondo se escribe en negro.
+const FONDO_CLARO: f32 = 0.58;
 const RADIO: f32 = 24.0;
-const PAD: f32 = 16.0;
 /// Hueco entre widgets y con los bordes de la pantalla.
 const HUECO: f32 = 16.0;
 
@@ -50,20 +69,29 @@ pub enum Tipo {
 }
 
 /// (tipo, nombre en el archivo, nombre en el menú)
-const TIPOS: [(Tipo, &str, &str); 3] = [(Tipo::Reloj, "reloj", "Reloj"), (Tipo::Sistema, "sistema", "CPU y RAM"), (Tipo::Claude, "claude", "Claude")];
+pub const TIPOS: [(Tipo, &str, &str); 3] = [(Tipo::Reloj, "reloj", "Reloj"), (Tipo::Sistema, "sistema", "CPU y RAM"), (Tipo::Claude, "claude", "Claude")];
 
-/// Lo que se guarda de cada uno: si sale y dónde (sin sitio, en la columna de la derecha).
+/// Lo que se guarda de cada uno: si sale, dónde (sin sitio, en la columna de la derecha) y su lado.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Guardado {
-    puesto: bool,
+pub struct Guardado {
+    pub puesto: bool,
     sitio: Option<(i32, i32)>,
+    lado: f32,
 }
 
-fn leer(txt: &str) -> [Guardado; 3] {
-    let mut g = [Guardado { puesto: true, sitio: None }; 3];
+pub type Guardados = [Guardado; 3];
+
+fn leer(txt: &str) -> Guardados {
+    let mut g = [Guardado { puesto: true, sitio: None, lado: LADO }; 3];
     for linea in txt.lines() {
         let Some((k, v)) = linea.split_once('=') else { continue };
-        let Some(i) = TIPOS.iter().position(|t| t.1 == k.trim()) else { continue };
+        let k = k.trim();
+        let (k, es_lado) = k.strip_suffix(".lado").map_or((k, false), |k| (k, true));
+        let Some(i) = TIPOS.iter().position(|t| t.1 == k) else { continue };
+        if es_lado {
+            g[i].lado = v.trim().parse().ok().filter(|l| (LADO_MIN..=LADO_MAX).contains(l)).unwrap_or(LADO);
+            continue;
+        }
         let mut v = v.split_whitespace();
         g[i].puesto = v.next() != Some("no");
         g[i].sitio = v.next().and_then(|x| x.parse().ok()).zip(v.next().and_then(|y| y.parse().ok()));
@@ -71,15 +99,25 @@ fn leer(txt: &str) -> [Guardado; 3] {
     g
 }
 
-fn escribir(g: &[Guardado; 3]) -> String {
+fn escribir(g: &Guardados) -> String {
     TIPOS
         .iter()
         .zip(g)
         .map(|(t, g)| {
             let sitio = g.sitio.map(|(x, y)| format!(" {x} {y}")).unwrap_or_default();
-            format!("{}={}{sitio}\n", t.1, if g.puesto { "si" } else { "no" })
+            format!("{0}={1}{sitio}\n{0}.lado={2:.0}\n", t.1, if g.puesto { "si" } else { "no" }, g.lado)
         })
         .collect()
+}
+
+pub fn cargar() -> Guardados {
+    leer(&crate::config::leer_archivo("widgets.txt"))
+}
+
+/// El tamaño con nombre más parecido.
+fn tamano(lado: f32) -> usize {
+    let lejos = |n: usize| (TAMANOS[n].1 - lado).abs();
+    (0..TAMANOS.len()).min_by(|a, b| lejos(*a).total_cmp(&lejos(*b))).unwrap_or(1)
 }
 
 pub struct Widget {
@@ -88,6 +126,8 @@ pub struct Widget {
     glass: GlassWindow,
     /// Lo que enseña el dibujo actual: si no cambia, no se repinta.
     pintado: String,
+    /// Letras oscuras, porque lo de detrás es claro.
+    claro: bool,
 }
 
 impl Drop for Widget {
@@ -132,7 +172,34 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     unsafe {
         match msg {
             // Todo él es «barra de título»: Windows se encarga de arrastrarlo.
-            WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+            // La esquina de abajo a la derecha es para cambiarle el tamaño.
+            WM_NCHITTEST => {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let e = ESQUINA * GetDpiForWindow(hwnd).max(96) as i32 / 96;
+                let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+                LRESULT(if x >= r.right - e && y >= r.bottom - e { HTBOTTOMRIGHT } else { HTCAPTION } as isize)
+            }
+            // Siempre cuadrado, de 8 en 8. Se aplica aquí por lo mismo que en WM_MOVING.
+            WM_SIZING => {
+                let r = &mut *(lp.0 as *mut RECT);
+                let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                let tira = (r.right - r.left).max(r.bottom - r.top) as f32 / s;
+                let lado = (((tira / 8.0).round() * 8.0).clamp(LADO_MIN, LADO_MAX) * s).round() as i32;
+                (r.right, r.bottom) = (r.left + lado, r.top + lado);
+                let mut antes = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut antes);
+                if antes.right - antes.left != lado {
+                    let _ = SetWindowPos(hwnd, None, 0, 0, lado, lado, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    avisar(QUE_TAMANO);
+                }
+                LRESULT(1)
+            }
+            // Una ventana sin marco tiene un tamaño mínimo mayor que el nuestro.
+            WM_GETMINMAXINFO => {
+                (*(lp.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 1, y: 1 };
+                LRESULT(0)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_NCRBUTTONDOWN => LRESULT(0),
             WM_NCRBUTTONUP => avisar(QUE_MENU),
@@ -201,7 +268,7 @@ impl Dock {
             self.widgets.clear();
             return;
         }
-        let guardado = leer(&crate::config::leer_archivo("widgets.txt"));
+        let guardado = self.wid_guardado;
         let habia = self.widgets.len();
         self.widgets.retain(|w| TIPOS.iter().zip(&guardado).any(|(t, g)| t.0 == w.tipo && g.puesto));
         let mut cambio = self.widgets.len() != habia;
@@ -216,7 +283,35 @@ impl Dock {
         }
         if cambio {
             self.widgets_colocar();
+            self.widgets_mirar_fondo();
         }
+    }
+
+    /// Pide lo claro que es el fondo; al saberlo, los widgets se repintan.
+    pub fn widgets_mirar_fondo(&self) {
+        if !self.widgets.is_empty() && crate::config::CRISTALES[self.cfg.cristal] != "oscuro" {
+            crate::fondo::mirar(self.main_hwnd, WM_WIDGET, QUE_FONDO);
+        }
+    }
+
+    /// Le pone el cristal elegido y decide el color de sus letras. Hay que repintarlo después.
+    fn vestir(&self, w: &mut Widget) {
+        w.pintado.clear();
+        let cristal = crate::config::CRISTALES[self.cfg.cristal];
+        if cristal == "oscuro" {
+            w.claro = gfx::is_light();
+            w.glass.velo(None);
+            return;
+        }
+        let luz = crate::fondo::claridad(&w.rect());
+        w.claro = luz > FONDO_CLARO;
+        // Un velo mínimo: el justo para que las letras se lean.
+        let velo = if w.claro {
+            windows::UI::Color { A: 64, R: 255, G: 255, B: 255 }
+        } else {
+            windows::UI::Color { A: (16.0 + luz * 100.0) as u8, R: 10, G: 12, B: 18 }
+        };
+        w.glass.velo(Some((velo, cristal == "esmerilado" && crate::config::transparencia())));
     }
 
     /// Con un juego delante se esconden del todo, como el resto de liquid-shell.
@@ -246,7 +341,7 @@ impl Dock {
             let glass = GlassWindow::new(&self.comp, hwnd, windows::UI::Color { A: 120, R: 22, G: 22, B: 26 }).inspect_err(|_| {
                 let _ = DestroyWindow(hwnd);
             })?;
-            Ok(Widget { tipo, hwnd, glass, pintado: String::new() })
+            Ok(Widget { tipo, hwnd, glass, pintado: String::new(), claro: false })
         }
     }
 
@@ -256,25 +351,26 @@ impl Dock {
         if self.widgets.is_empty() {
             return;
         }
-        let guardado = leer(&crate::config::leer_archivo("widgets.txt"));
         let mon = super::monitores().first().copied().unwrap_or_default();
-        let mut n = 0;
-        for (t, g) in TIPOS.iter().zip(&guardado) {
-            let Some(w) = self.widgets.iter_mut().find(|w| w.tipo == t.0) else { continue };
+        let mut baja = HUECO;
+        let mut ws = std::mem::take(&mut self.widgets);
+        for (t, g) in TIPOS.iter().zip(self.wid_guardado) {
+            let Some(w) = ws.iter_mut().find(|w| w.tipo == t.0) else { continue };
             let sitio = g.sitio.filter(|&(x, y)| !unsafe { MonitorFromPoint(POINT { x: x + 40, y: y + 40 }, MONITOR_DEFAULTTONULL) }.is_invalid());
             // Primero a su pantalla, para tomar la escala de ella.
             let (x, y) = sitio.unwrap_or((mon.right - 40, mon.top));
             let _ = unsafe { SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
             let s = w.escala();
-            let lado = (LADO * s).round() as i32;
-            let (x, y) = sitio.unwrap_or_else(|| (mon.right - lado - (HUECO * s) as i32, mon.top + ((HUECO + n as f32 * (LADO + HUECO)) * s) as i32));
+            let lado = (g.lado * s).round() as i32;
+            let (x, y) = sitio.unwrap_or_else(|| (mon.right - lado - (HUECO * s) as i32, mon.top + (baja * s) as i32));
             if sitio.is_none() {
-                n += 1;
+                baja += g.lado + HUECO;
             }
-            let _ = w.glass.resize(lado, lado, RADIO * s);
-            w.pintado.clear();
+            let _ = w.glass.resize(lado, lado, redondeo(g.lado) * s);
             let _ = unsafe { SetWindowPos(w.hwnd, None, x, y, lado, lado, SWP_NOZORDER | SWP_NOACTIVATE | if self.modo_juego { SWP_NOACTIVATE } else { SWP_SHOWWINDOW }) };
+            self.vestir(w);
         }
+        self.widgets = ws;
         self.widgets_debajo();
         self.widgets_al_dia(true);
     }
@@ -331,12 +427,11 @@ impl Dock {
         self.widgets = ws;
     }
 
-    /// Vuelve a pintarlos enteros (cambio de tema, de color o de tarjeta gráfica).
+    /// Vuelve a pintarlos enteros (cambio de tema, de color, de fondo o de tarjeta gráfica).
     pub fn widgets_repintar(&mut self) {
-        for w in &mut self.widgets {
-            w.glass.apply_theme();
-            w.pintado.clear();
-        }
+        let mut ws = std::mem::take(&mut self.widgets);
+        ws.iter_mut().for_each(|w| self.vestir(w));
+        self.widgets = ws;
         self.widgets_al_dia(true);
     }
 
@@ -351,62 +446,107 @@ impl Dock {
     }
 
     fn dibujar_widget(&mut self, w: &Widget) -> bool {
-        let s = w.escala();
+        // Los colores salen del tema: mientras se dibuja, el que pide lo que tiene detrás.
+        let tema = gfx::is_light();
+        gfx::set_light(w.claro);
+        let hecho = self.dibujar_contenido(w);
+        gfx::set_light(tema);
+        hecho
+    }
+
+    fn dibujar_contenido(&mut self, w: &Widget) -> bool {
         let (ancho, alto) = w.glass.size();
+        let pantalla = w.escala();
+        let lado = ancho as f32 / pantalla;
+        let chico = lado < HASTA_CHICO;
+        // El dibujo se piensa para `base` y se estira hasta el tamaño que tenga.
+        let (base, pad) = if chico { (LADO_CHICO, 12.0) } else { (LADO, 16.0) };
+        let s = ancho as f32 / base;
+        let fino = crate::config::CRISTALES[self.cfg.cristal] != "oscuro";
         let Ok(dc) = w.glass.begin() else { return false };
         let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return false };
         let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&ink(1.0), None) }) else { return false };
         unsafe { rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0))) };
-        gfx::liquid_glass(&rt, ancho as f32, alto as f32, RADIO * s, s);
+        let radio = redondeo(lado) * pantalla;
+        if fino {
+            gfx::cristal_fino(&rt, ancho as f32, alto as f32, radio, pantalla);
+        } else {
+            gfx::liquid_glass(&rt, ancho as f32, alto as f32, radio, pantalla);
+        }
         let caja = |l: f32, t: f32, r: f32, b: f32| D2D_RECT_F { left: l * s, top: t * s, right: r * s, bottom: b * s };
         let (izq, centro, der) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING);
         let text = &mut self.text;
+        // Sobre el fondo tal cual, una sombra suave separa las letras de lo que tengan detrás.
+        let sombra = fino && !w.claro;
         let mut pon = |t: &str, r: D2D_RECT_F, tam: f32, peso: i32, lado: DWRITE_TEXT_ALIGNMENT, c| {
             if let Some(f) = text.line(tam * s, peso, lado) {
+                if sombra {
+                    let b = pantalla;
+                    unsafe { brush.SetColor(&color(0.0, 0.0, 0.0, 0.30)) };
+                    text.draw(&rt, &f, t, D2D_RECT_F { top: r.top + b, bottom: r.bottom + b, ..r }, &brush);
+                }
                 unsafe { brush.SetColor(&c) };
                 text.draw(&rt, &f, t, r, &brush);
             }
         };
-        let fin = LADO - PAD;
+        let fin = base - pad;
+        // El gris de los paneles se pierde sobre una foto: ahí, menos apagado.
+        let (suave, pista) = if fino { (ink(0.82), ink(0.24)) } else { (ink(0.6), ink(0.14)) };
         match w.tipo {
             Tipo::Reloj => {
                 let (dia, fecha) = self.clock.long_date.split_once(", ").unwrap_or(("", &self.clock.long_date));
                 // Sin el año: «22 de diciembre».
                 let fecha = fecha.rsplit_once(" de ").map_or(fecha, |f| f.0);
-                pon(&mayuscula(dia), caja(PAD, 16.0, fin, 36.0), 14.0, 700, izq, gfx::acento_fino(1.0));
-                pon(&self.clock.hm, caja(PAD - 2.0, 40.0, LADO - 4.0, 100.0), 50.0, 600, izq, ink(1.0));
-                pon(fecha, caja(PAD, 108.0, fin, 128.0), 14.0, 600, izq, ink(1.0));
-                pon(&super::calendario::pie_de_hoy(), caja(PAD, 130.0, fin, 150.0), 12.0, 500, izq, ink(0.6));
+                let c_dia = if fino { ink(0.9) } else { gfx::acento_fino(1.0) };
+                if chico {
+                    pon(&mayuscula(dia), caja(pad, 13.0, fin, 29.0), 12.0, 700, izq, c_dia);
+                    pon(&self.clock.hm, caja(pad - 1.0, 34.0, base - 2.0, 80.0), 38.0, 600, izq, ink(1.0));
+                    pon(fecha, caja(pad, 87.0, base - 6.0, 103.0), 11.5, 600, izq, ink(1.0));
+                } else {
+                    pon(&mayuscula(dia), caja(pad, 16.0, fin, 36.0), 14.0, 700, izq, c_dia);
+                    pon(&self.clock.hm, caja(pad - 2.0, 40.0, base - 4.0, 100.0), 50.0, 600, izq, ink(1.0));
+                    pon(fecha, caja(pad, 108.0, fin, 128.0), 14.0, 600, izq, ink(1.0));
+                    pon(&super::calendario::pie_de_hoy(), caja(pad, 130.0, fin, 150.0), 12.0, 500, izq, suave);
+                }
             }
             Tipo::Sistema => {
-                for (x, pct, nombre) in [(46.0, self.cpu_pct, "CPU"), (122.0, self.ram.pct, "RAM")] {
-                    pon(&format!("{pct:.0} %"), caja(x - 30.0, 50.0, x + 30.0, 70.0), 13.0, 700, centro, ink(1.0));
-                    pon(nombre, caja(x - 30.0, 98.0, x + 30.0, 116.0), 12.5, 600, centro, ink(1.0));
-                    gfx::ring(&self.d2d, &rt, &brush, self.stroke.as_ref(), Vector2 { X: x * s, Y: 60.0 * s }, 28.0 * s, 6.0 * s, pct, ink(0.14), gfx::level_color(pct));
+                // Centros y radio de los anillos, y altura del nombre.
+                let (xs, y, r, grueso, tam, ny) = if chico { ([33.0, 87.0], 48.0, 21.0, 5.0, 10.5, 78.0) } else { ([46.0, 122.0], 60.0, 28.0, 6.0, 13.0, 98.0) };
+                for (x, pct, nombre) in [(xs[0], self.cpu_pct, "CPU"), (xs[1], self.ram.pct, "RAM")] {
+                    pon(&format!("{pct:.0} %"), caja(x - r, y - 10.0, x + r, y + 10.0), tam, 700, centro, ink(1.0));
+                    pon(nombre, caja(x - r, ny, x + r, ny + 18.0), tam.min(12.5) + if chico { 1.0 } else { 0.0 }, 600, centro, ink(1.0));
+                    gfx::ring(&self.d2d, &rt, &brush, self.stroke.as_ref(), Vector2 { X: x * s, Y: y * s }, r * s, grueso * s, pct, pista, gfx::level_color(pct));
                 }
-                let ram = format!("{:.1} de {:.0} GB", self.ram.used_gb, self.ram.total_gb).replace('.', ",");
-                pon(&ram, caja(PAD, 128.0, fin, 146.0), 12.0, 500, centro, ink(0.6));
+                if !chico {
+                    let ram = format!("{:.1} de {:.0} GB", self.ram.used_gb, self.ram.total_gb).replace('.', ",");
+                    pon(&ram, caja(pad, 128.0, fin, 146.0), 12.0, 500, centro, suave);
+                }
             }
             Tipo::Claude => {
-                pon("Claude", caja(PAD, 14.0, fin, 34.0), 14.0, 700, izq, gfx::hex(0xD97757, 1.0));
+                let naranja = if w.claro { 0xB4502E } else { 0xFF9E7A };
+                let (ty, tam, ys, t2) = if chico { (11.0, 12.5, [34.0, 74.0], 11.5) } else { (14.0, 14.0, [42.0, 98.0], 12.5) };
+                pon("Claude", caja(pad, ty, fin, ty + 20.0), tam, 700, izq, gfx::hex(if fino { naranja } else { 0xD97757 }, 1.0));
                 let uso = self.claude.as_ref();
                 let limites = [("Sesión", "a las", uso.and_then(|u| u.session.as_ref())), ("Semana", "el", uso.and_then(|u| u.week.as_ref()))];
                 if limites.iter().all(|l| l.2.is_none()) {
-                    pon(if self.cfg.claude { "Sin datos todavía" } else { "Apagado en Configuración" }, caja(PAD, 72.0, fin, 92.0), 12.0, 500, izq, ink(0.6));
+                    let medio = base / 2.0;
+                    pon(if self.cfg.claude { "Sin datos todavía" } else { "Apagado en Configuración" }, caja(pad, medio - 10.0, fin, medio + 10.0), if chico { 11.0 } else { 12.0 }, 500, izq, suave);
                 }
-                for (y, (nombre, cuando, lim)) in [42.0, 98.0].into_iter().zip(limites) {
+                for (y, (nombre, cuando, lim)) in ys.into_iter().zip(limites) {
                     let Some(l) = lim else { continue };
-                    pon(nombre, caja(PAD, y, fin, y + 18.0), 12.5, 600, izq, ink(1.0));
-                    pon(&format!("{} %", l.pct), caja(PAD, y, fin, y + 18.0), 12.5, 700, der, ink(1.0));
-                    let pista = caja(PAD, y + 22.0, fin, y + 28.0);
+                    pon(nombre, caja(pad, y, fin, y + 18.0), t2, 600, izq, ink(1.0));
+                    pon(&format!("{} %", l.pct), caja(pad, y, fin, y + 18.0), t2, 700, der, ink(1.0));
+                    let carril = caja(pad, y + 22.0, fin, y + 28.0);
                     let barra = |r| D2D1_ROUNDED_RECT { rect: r, radiusX: 3.0 * s, radiusY: 3.0 * s };
-                    let largo = ((fin - PAD) * l.pct.min(100) as f32 / 100.0).max(6.0) * s;
-                    pon(&format!("Se renueva {cuando} {}", l.resets), caja(PAD, y + 32.0, fin, y + 48.0), 11.0, 500, izq, ink(0.6));
+                    let largo = ((fin - pad) * l.pct.min(100) as f32 / 100.0).max(6.0) * s;
+                    if !chico {
+                        pon(&format!("Se renueva {cuando} {}", l.resets), caja(pad, y + 32.0, fin, y + 48.0), 11.0, 500, izq, suave);
+                    }
                     unsafe {
-                        brush.SetColor(&ink(0.14));
-                        rt.FillRoundedRectangle(&barra(pista), &brush);
+                        brush.SetColor(&pista);
+                        rt.FillRoundedRectangle(&barra(carril), &brush);
                         brush.SetColor(&gfx::level_color(l.pct as f32));
-                        rt.FillRoundedRectangle(&barra(D2D_RECT_F { right: pista.left + largo, ..pista }), &brush);
+                        rt.FillRoundedRectangle(&barra(D2D_RECT_F { right: carril.left + largo, ..carril }), &brush);
                     }
                 }
             }
@@ -416,23 +556,37 @@ impl Dock {
 
     /// Avisos que mandan los propios widgets.
     pub fn widget_aviso(&mut self, que: usize, hwnd: HWND) {
+        if que == QUE_FONDO {
+            return self.widgets_repintar();
+        }
         let Some(w) = self.widgets.iter().find(|w| w.hwnd == hwnd) else { return };
+        let (tipo, r, s) = (w.tipo, w.rect(), w.escala());
         match que {
-            QUE_MENU => self.widgets_menu(w.rect(), w.escala()),
-            QUE_ABRIR => match w.tipo {
+            QUE_MENU => self.widgets_menu(tipo, r, s),
+            QUE_ABRIR => match tipo {
                 Tipo::Reloj => apps::launch("ms-settings:dateandtime"),
                 Tipo::Sistema => apps::launch("taskmgr.exe"),
                 Tipo::Claude => apps::launch(super::url_uso(None)),
             },
+            // Mientras se tira de la esquina se redibuja a cada salto; se guarda al soltar.
+            QUE_TAMANO => {
+                let lado = (r.right - r.left) as f32 / s;
+                if let Some(w) = self.widgets.iter_mut().find(|w| w.hwnd == hwnd) {
+                    let _ = w.glass.resize(r.right - r.left, r.bottom - r.top, redondeo(lado) * s);
+                    w.pintado.clear();
+                }
+                self.widgets_al_dia(false);
+            }
             QUE_MOVIDO => {
-                let r = w.rect();
-                let tipo = w.tipo;
+                let lado = ((r.right - r.left) as f32 / s).round().clamp(LADO_MIN, LADO_MAX);
                 self.widgets_guardar(|t, g| {
                     if t == tipo {
-                        g.sitio = Some((r.left, r.top));
+                        (g.sitio, g.lado) = (Some((r.left, r.top)), lado);
                     }
                 });
                 self.widgets_debajo();
+                // En su sitio nuevo el fondo puede ser más claro o más oscuro.
+                self.widgets_repintar();
             }
             QUE_ESCALA => self.widgets_escala(),
             _ => {}
@@ -443,9 +597,11 @@ impl Dock {
     fn widgets_escala(&mut self) {
         for w in &mut self.widgets {
             let s = w.escala();
-            let lado = (LADO * s).round() as i32;
+            let g = TIPOS.iter().zip(&self.wid_guardado).find(|(t, _)| t.0 == w.tipo);
+            let logico = g.map_or(LADO, |(_, g)| g.lado);
+            let lado = (logico * s).round() as i32;
             if w.glass.size() != (lado, lado) {
-                let _ = w.glass.resize(lado, lado, RADIO * s);
+                let _ = w.glass.resize(lado, lado, redondeo(logico) * s);
                 w.pintado.clear();
                 let _ = unsafe { SetWindowPos(w.hwnd, None, 0, 0, lado, lado, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
             }
@@ -453,22 +609,65 @@ impl Dock {
         self.widgets_al_dia(true);
     }
 
-    fn widgets_guardar(&self, cambio: impl Fn(Tipo, &mut Guardado)) {
-        let mut g = leer(&crate::config::leer_archivo("widgets.txt"));
-        for (t, g) in TIPOS.iter().zip(&mut g) {
+    fn widgets_guardar(&mut self, cambio: impl Fn(Tipo, &mut Guardado)) {
+        for (t, g) in TIPOS.iter().zip(&mut self.wid_guardado) {
             cambio(t.0, g);
         }
-        crate::config::escribir_archivo("widgets.txt", &escribir(&g));
+        crate::config::escribir_archivo("widgets.txt", &escribir(&self.wid_guardado));
     }
 
-    fn widgets_menu(&mut self, r: RECT, s: f32) {
-        let mut e = vec![Entry::Header("Widgets del escritorio".into())];
-        for (i, t) in TIPOS.iter().enumerate() {
-            e.push(Entry::Item { id: CMD_WIDGETS + i, label: t.2.into(), check: self.hay_widget(t.0), danger: false, glyph: None });
+    /// Posición en `TAMANOS` del widget `i` de `TIPOS` (la más parecida si se ha hecho a mano).
+    pub fn widget_tamano(&self, i: usize) -> usize {
+        self.wid_guardado.get(i).map_or(1, |g| tamano(g.lado))
+    }
+
+    /// Le da al widget `i` uno de los tamaños con nombre.
+    pub fn widget_poner_tamano(&mut self, i: usize, n: usize) {
+        let (Some(t), Some(lado)) = (TIPOS.get(i), TAMANOS.get(n).map(|t| t.1)) else { return };
+        self.widgets_guardar(|x, g| {
+            if x == t.0 {
+                g.lado = lado;
+            }
+        });
+        self.widgets_colocar();
+    }
+
+    /// Todos a la columna de la derecha.
+    pub fn widgets_en_columna(&mut self) {
+        self.widgets_guardar(|_, g| g.sitio = None);
+        self.widgets_colocar();
+    }
+
+    /// Pone o quita el widget `i` de `TIPOS`.
+    pub fn widget_cambiar(&mut self, i: usize) {
+        let Some(t) = TIPOS.get(i) else { return };
+        self.widgets_guardar(|x, g| {
+            if x == t.0 {
+                g.puesto = !g.puesto;
+            }
+        });
+        // Sin ninguno no habría dónde volver a pedirlos: se apagan y se vuelve a empezar.
+        if self.wid_guardado.iter().all(|g| !g.puesto) {
+            self.widgets_guardar(|_, g| g.puesto = true);
+            self.cfg.widgets = false;
+            crate::config::save_ajustes(&self.cfg);
         }
+        self.widgets_aplicar();
+    }
+
+    fn widgets_menu(&mut self, tipo: Tipo, r: RECT, s: f32) {
+        let item = |id, label: &str, check| Entry::Item { id, label: label.into(), check, danger: false, glyph: None };
+        let boton = |id, label: &str, glyph| Entry::Item { id, label: label.into(), check: false, danger: false, glyph: Some(glyph) };
+        self.wid_menu = TIPOS.iter().position(|t| t.0 == tipo).unwrap_or(0);
+        let mut e = vec![Entry::Header("Widgets del escritorio".into())];
+        e.extend(TIPOS.iter().enumerate().map(|(i, t)| item(CMD_WIDGETS + i, t.2, self.hay_widget(t.0))));
+        e.push(Entry::Section("Tamaño de este".into()));
+        let actual = self.widget_tamano(self.wid_menu);
+        e.extend(TAMANOS.iter().enumerate().map(|(i, t)| item(CMD_TAMANO + i, t.0, i == actual)));
         e.push(Entry::Separator);
-        e.push(Entry::Item { id: CMD_ORDENAR, label: "Ponerlos en columna".into(), check: false, danger: false, glyph: Some('\u{E8CB}') });
-        e.push(Entry::Item { id: CMD_APAGAR, label: "Quitar los widgets".into(), check: false, danger: false, glyph: Some('\u{E711}') });
+        e.push(boton(CMD_ORDENAR, "Ponerlos en columna", '\u{E8CB}'));
+        e.push(boton(CMD_AJUSTES, "Más opciones", '\u{E713}'));
+        e.push(boton(CMD_APAGAR, "Quitar los widgets", '\u{E711}'));
         let mut p = POINT::default();
         let _ = unsafe { GetCursorPos(&mut p) };
         let mon = super::monitores().into_iter().find(|m| p.x >= m.left && p.x < m.right && p.y >= m.top && p.y < m.bottom).unwrap_or(r);
@@ -478,32 +677,25 @@ impl Dock {
 
     pub(super) fn widgets_orden(&mut self, id: usize) {
         match id {
-            CMD_ORDENAR => {
-                self.widgets_guardar(|_, g| g.sitio = None);
-                self.widgets_colocar();
-            }
+            CMD_ORDENAR => self.widgets_en_columna(),
             CMD_APAGAR => {
                 self.cfg.widgets = false;
                 crate::config::save_ajustes(&self.cfg);
+                self.widgets_aplicar();
             }
-            _ => {
-                let Some(t) = TIPOS.get(id - CMD_WIDGETS) else { return };
-                let puesto = !self.hay_widget(t.0);
-                self.widgets_guardar(|x, g| {
-                    if x == t.0 {
-                        g.puesto = puesto;
-                    }
-                });
-                // Sin ninguno no habría dónde volver a pedirlos: se apagan y se vuelve a empezar.
-                if !puesto && self.widgets.len() == 1 {
-                    self.widgets_guardar(|_, g| g.puesto = true);
-                    self.cfg.widgets = false;
-                    crate::config::save_ajustes(&self.cfg);
-                }
+            CMD_AJUSTES => {
+                self.aj_pagina = super::ajustes::PAG_WIDGETS;
+                self.open_settings(usize::MAX);
             }
+            _ if id >= CMD_TAMANO => self.widget_poner_tamano(self.wid_menu, id - CMD_TAMANO),
+            _ => self.widget_cambiar(id - CMD_WIDGETS),
         }
-        self.widgets_aplicar();
     }
+}
+
+/// Radio de las esquinas según el tamaño.
+fn redondeo(lado: f32) -> f32 {
+    RADIO * (lado / LADO).clamp(0.8, 1.3)
 }
 
 #[cfg(test)]
@@ -512,9 +704,18 @@ mod tests {
 
     #[test]
     fn el_archivo_va_y_vuelve() {
-        let g = [Guardado { puesto: true, sitio: Some((-1200, 40)) }, Guardado { puesto: false, sitio: None }, Guardado { puesto: true, sitio: None }];
+        let g = [
+            Guardado { puesto: true, sitio: Some((-1200, 40)), lado: 232.0 },
+            Guardado { puesto: false, sitio: None, lado: 120.0 },
+            Guardado { puesto: true, sitio: None, lado: LADO },
+        ];
         assert_eq!(leer(&escribir(&g)), g);
-        // Vacío o con cosas raras: todos, en su columna.
-        assert!(leer("reloj=si 12 x\notro=no\nsin igual\n").iter().all(|g| g.puesto && g.sitio.is_none()));
+        // Vacío o con cosas raras: todos, en su columna y del tamaño normal.
+        assert!(leer("reloj=si 12 x\nreloj.lado=9999\notro=no\nsin igual\n").iter().all(|g| g.puesto && g.sitio.is_none() && g.lado == LADO));
+    }
+
+    #[test]
+    fn a_mano_cuenta_como_el_mas_parecido() {
+        assert_eq!([112.0, 136.0, 160.0, 192.0, 208.0, 320.0].map(tamano), [0, 0, 1, 1, 2, 2]);
     }
 }

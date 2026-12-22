@@ -14,6 +14,7 @@ public static class W {
   public struct R { public int L, T, Rr, B; }
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string c, uint d);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
   [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
@@ -205,8 +206,15 @@ Vivo 'configuración'
 $p.Refresh(); $abierto = $p.PrivateMemorySize64 / 1MB
 Teclas '{ESC}'; Start-Sleep 6; $p.Refresh()
 "RAM privada con Configuración abierta {0:N1} MB | cerrada {1:N1} MB" -f $abierto, ($p.PrivateMemorySize64 / 1MB) | Tee-Object (Join-Path $Salida 'consumo.txt') -Append
-Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '6b-configuracion-otra-vez'
-Vivo 'configuración otra vez'
+# Los apartados de la barra lateral (36 px cada uno).
+function Apartado($n) {
+    $panel = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' -and $_.Vis } | Select-Object -First 1
+    if (-not $panel) { Captura 'fallo-configuracion'; throw 'la Configuración no está abierta' }
+    Mover ($panel.L + 90) ($panel.T + 18 + 36 + 36 * $n + 18); Clic 2 4; Start-Sleep 1
+}
+Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3
+foreach ($n in 1..6) { Apartado $n; Captura "6-configuracion-$n" }
+Apartado 0; Vivo 'configuración otra vez'
 
 # Cierre limpio
 Stop-Process -Id $diario.Id -Force -ErrorAction SilentlyContinue
@@ -234,9 +242,30 @@ if ($env:GITHUB_ACTIONS) {
     Clic 8 16; Start-Sleep 1; Captura '8b-widgets-menu'
     if ($luego.L -gt $uno.L - 200) { throw 'el widget no se ha movido al arrastrarlo' }
     Teclas '{ESC}'
+    # Tirando de la esquina crece, siempre cuadrado.
+    Mover ($luego.R - 6) ($luego.B - 6); [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    foreach ($d in 20, 40, 64) { Mover ($luego.R - 6 + $d) ($luego.B - 6 + $d); Start-Sleep -Milliseconds 150 }
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 1
+    $crecido = Widgets | Where-Object { $_.H -eq $uno.H }
+    "Widget: de $($luego.R - $luego.L) a $($crecido.R - $crecido.L) x $($crecido.B - $crecido.T)"
+    Captura '8b-widget-grande'
+    if ($crecido.R - $crecido.L -ne 232 -or $crecido.B - $crecido.T -ne 232) { throw 'el widget no ha tomado el tamaño al tirar de su esquina' }
+    # Con un fondo claro, las letras pasan a negro.
+    $claro = Join-Path $Salida 'fondo-claro.bmp'
+    $img = New-Object System.Drawing.Bitmap 64, 48; $g = [System.Drawing.Graphics]::FromImage($img); $g.Clear([System.Drawing.Color]::FromArgb(236, 226, 210)); $img.Save($claro, [System.Drawing.Imaging.ImageFormat]::Bmp); $g.Dispose(); $img.Dispose()
+    $fondo = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+    [W]::SystemParametersInfo(0x14, 0, $claro, 3) | Out-Null; Start-Sleep 4; Captura '8b-widgets-fondo-claro'
+    [W]::SystemParametersInfo(0x14, 0, $fondo, 3) | Out-Null; Start-Sleep 3
     # Una ventana traída delante los tapa.
     [W]::ShowWindow($app, 9) | Out-Null; [W]::SetForegroundWindow($app) | Out-Null; Start-Sleep 3; Captura '8c-widgets-debajo'
     Start-Process $Exe -ArgumentList '--ajustes'; Start-Sleep 3; Captura '8d-acento-ingles'
+    Apartado 4; Captura '8d-ajustes-widgets'
+    # El reloj, pequeño, y otro cristal: se ve al momento detrás del panel.
+    $panel = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' -and $_.Vis } | Select-Object -First 1
+    foreach ($f in 0, 1, 2) { Mover ($panel.R - 18 - 235) ($panel.T + 18 + 36 + 48 + 10 + 24 + 40 * $f); Clic 2 4; Start-Sleep -Milliseconds 700 }
+    Captura '8d-widgets-pequenos'
+    if (@(Widgets | Where-Object { $_.R - $_.L -eq 120 }).Count -ne 3) { throw 'los widgets no han pasado a pequeños desde la Configuración' }
+    Get-Content (Join-Path (Split-Path $ajustes) 'widgets.txt')
     Teclas '{ESC}'; Start-Sleep 1
     [W]::Teclas(0x5B); Start-Sleep 3; Captura '8e-inicio-ingles'; Teclas '{ESC}'
     $dock = Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellDock' } | Select-Object -First 1
