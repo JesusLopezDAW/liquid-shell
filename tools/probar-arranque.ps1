@@ -57,6 +57,9 @@ function Vivo($paso) { if ($p.HasExited) { throw "liquid-shell se cerró en: $pa
 $pant = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $cx = $pant.Width / 2
 Captura '0-antes'
+# El atajo Alt+Espacio viene apagado: en GitHub se enciende para probarlo.
+$ajustes = Join-Path $env:APPDATA 'liquid-shell\ajustes.txt'
+if ($env:GITHUB_ACTIONS) { New-Item -ItemType Directory -Force (Split-Path $ajustes) | Out-Null; Set-Content $ajustes 'atajo_inicio=si' }
 $bloc = Start-Process charmap.exe -PassThru
 Start-Sleep 3
 $p = Start-Process $Exe -ArgumentList '--keep-taskbar' -PassThru
@@ -111,6 +114,12 @@ if ($dock) {
     if (-not (Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape cerró el menú con texto escrito' }
     Teclas '{ESC}'; Start-Sleep 1
     if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis) { throw 'Escape no cerró el menú de inicio' }
+    if ($env:GITHUB_ACTIONS) {
+        foreach ($abierto in $true, $false) {
+            Teclas '% '; Start-Sleep 1
+            if ((Ventanas $p.Id | Where-Object { $_.Clase -eq 'LiquidShellPanel' }).Vis -ne $abierto) { Captura 'fallo-atajo'; throw "Alt+Espacio: el menú tenía que quedar abierto = $abierto" }
+        }
+    }
     Vivo 'menú de inicio'
     [W]::ShowWindow($app, 6) | Out-Null; Start-Sleep 1
     # Las apps empiezan después del botón de inicio y su línea.

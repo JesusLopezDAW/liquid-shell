@@ -167,6 +167,7 @@ fn no_perder(msg: u32) -> bool {
             | menu::WM_MENU_CMD
             | WM_EVENTO
             | WM_OPEN_SETTINGS
+            | WM_HOTKEY
             | WM_DISPLAYCHANGE
             | WM_DPICHANGED
             | WM_SETTINGCHANGE
@@ -490,6 +491,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 LRESULT(0)
             }
+            WM_HOTKEY => {
+                with_dock(|d| d.atajo_inicio());
+                LRESULT(0)
+            }
             WM_OPEN_SETTINGS => {
                 with_dock(|d| {
                     d.usar(0);
@@ -673,6 +678,7 @@ fn main() -> windows::core::Result<()> {
             d.layout();
             // Un dock y una isla más por cada pantalla (según Configuración › Pantallas).
             d.rehacer_pantallas();
+            d.registrar_atajo();
         });
 
         if !KEEP_TASKBAR {

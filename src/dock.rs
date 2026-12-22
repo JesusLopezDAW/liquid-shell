@@ -61,6 +61,8 @@ pub const TIMER_PANEL_ANIM: usize = 10;
 /// Comprobación agrupada de ventanas encima (ráfagas de eventos de juegos, parpadeos).
 pub const TIMER_OVERLAP: usize = 12;
 pub const TIMER_CASCADA: usize = 14;
+/// Atajo de teclado del menú de inicio (`WM_HOTKEY`).
+const ATAJO_INICIO: i32 = 1;
 pub use ajustes::TIMER_METER;
 pub use inicio::{TIMER_CURSOR, WM_INICIO};
 pub use island::{TIMER_ISLAND_ALERT, TIMER_ISLAND_ANIM, TIMER_ISLAND_HOVER, TIMER_ISLAND_TICK, WM_ISLAND};
@@ -311,6 +313,8 @@ pub struct Dock {
     /// del todo. Una ventana de cristal, aunque esté fuera de la pantalla, obliga a Windows a
     /// componer esa pantalla y con juegos en "ventana sin bordes" el ratón va a tirones.
     modo_juego: bool,
+    /// Alt+Espacio está pedido, pero ya lo tiene otro programa.
+    atajo_ocupado: bool,
     /// Volver a mirar el aviso de versión nueva al salir de un juego.
     repetir_aviso: bool,
     pub own_pid: u32,
@@ -472,6 +476,7 @@ impl Dock {
             fs_cache: (Instant::now() - std::time::Duration::from_secs(10), false),
             overlap_pendiente: false,
             modo_juego: false,
+            atajo_ocupado: false,
             repetir_aviso: false,
             own_pid,
             pinned: crate::config::load_pins(),
@@ -744,6 +749,35 @@ impl Dock {
             iguales &= mons.contains(&d.mon) && d.dpi() == escala;
         });
         !iguales
+    }
+
+    /// Pide a Windows el atajo Alt+Espacio (o lo suelta: apagado, o para un juego que lo use).
+    pub fn registrar_atajo(&mut self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE};
+        let h = Some(self.main_hwnd);
+        unsafe {
+            let _ = UnregisterHotKey(h, ATAJO_INICIO);
+            let quiere = self.cfg.atajo && self.cfg.inicio_propio && !self.modo_juego;
+            self.atajo_ocupado = quiere && RegisterHotKey(h, ATAJO_INICIO, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err();
+        }
+    }
+
+    /// Alt+Espacio: menú de inicio en la pantalla donde está el ratón (si tiene dock).
+    pub fn atajo_inicio(&mut self) {
+        if !self.panel.visible() {
+            let mut p = POINT::default();
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+            self.usar(0);
+            for j in 1..self.pantallas.len() {
+                if self.pantallas[j].as_ref().is_some_and(|q| q.con_dock && p.x >= q.mon.left && p.x < q.mon.right && p.y >= q.mon.top && p.y < q.mon.bottom) {
+                    self.usar(j);
+                    break;
+                }
+            }
+        } else {
+            self.usar_panel();
+        }
+        self.abrir_inicio();
     }
 
     /// Crea o quita pantallas según las conectadas y la Configuración, y las recoloca.
@@ -1876,6 +1910,7 @@ impl Dock {
         let juego = fullscreen || self.juego_abierto();
         if juego != self.modo_juego {
             self.modo_juego = juego;
+            self.registrar_atajo();
             crate::linea::mostrar(!juego);
             if !juego {
                 // Al salir del juego: el aviso de versión nueva que se guardó.
