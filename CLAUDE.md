@@ -24,6 +24,8 @@ cargo build --release                      # liquid-shell.exe
 - Para probar con clics simulados: cerrar la instalada y lanzar `target\release\liquid-shell.exe` **sin elevar** (Windows bloquea la entrada simulada hacia procesos elevados). Al acabar, volver a la instalada (`schtasks /run /tn "\liquid-shell\liquid-shell"`).
 - `liquid-shell.exe --uso-json archivo.json` vuelca los datos de uso de Claude; `--quit` cierra la instancia; `--keep-taskbar` no oculta la barra de Windows; `--cursor archivo.txt` apunta un minuto el estado del cursor y del foco.
 - Desde la nube (Linux) se revisa con `cargo clippy --release --all-targets --target x86_64-pc-windows-msvc`; cada pull request se compila, prueba y abre en un Windows de GitHub, que deja capturas y el instalador como descargas de la ejecución.
+- La memoria de vídeo solo se mide en un PC con tarjeta: el Windows de GitHub dibuja por software y no enseña lo que retiene el controlador. No usar `ID2D1Device::ClearResources`: con AMD pierde unos 2 MB en cada llamada.
+- Una opción nueva va en su apartado de la Configuración (`PAGINAS` en `src/dock/ajustes.rs`) y cada texto nuevo, con su inglés en `src/idioma.rs`.
 - Cambios en HKCU o en `%APPDATA%`/`%LOCALAPPDATA%` hechos desde las herramientas de Claude pueden ir a una copia privada de la app: hacerlos con scripts `.ps1` lanzados en la terminal del usuario. PowerShell 5.1 necesita los `.ps1` en UTF-8 **con BOM** si llevan acentos.
 
 ## Publicar versiones

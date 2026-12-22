@@ -66,7 +66,7 @@ Sustituye a la barra de tareas manteniendo lo que hace (apps, ventanas, bandeja,
 Wi-Fi y Bluetooth, lo que suena, modo oscuro, captura, notificaciones, brillo del monitor, sonido con selector de salida y las apps en segundo plano (bandeja) con su clic y su menú.
 
 ### Extras
-Widgets de escritorio transparentes y del tamaño que quieras (reloj, CPU y RAM, Claude), ocho colores de acento, tema claro u oscuro, español e inglés. Cursores estilo Mac (opcionales) e icono y marca propios.
+Widgets de escritorio transparentes y del tamaño que quieras (reloj, CPU y RAM, Claude), ocho colores de acento, tema claro u oscuro, español e inglés. Todo se elige en una Configuración por apartados. Cursores estilo Mac (opcionales) e icono y marca propios.
 
 ## Privacidad
 

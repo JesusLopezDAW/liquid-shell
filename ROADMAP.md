@@ -64,7 +64,7 @@ Hecha en la nube y comprobada en un Windows de GitHub (compilar, clippy, pruebas
 4. Dock escondido: sale igual de rápido al llevar el ratón abajo, y la isla arriba.
 5. Memoria y CPU en Configuración, frente a la 0.2.8.
 
-## v0.2.13 (sin publicar: falta verla en el PC de casa)
+## v0.2.13 (en `main`; sin publicar en Releases hasta que Jesus la pruebe)
 
 - **La tecla Windows abre nuestro menú** (`src/tecla_win.rs`) si se pulsa sola; las combinaciones (Win + E, Win + D…) siguen igual. Se quita con un juego delante. Interruptor en Configuración, encendido de serie.
 - **Win + 1 a 9** van a las apps del dock (abren, traen o minimizan), por el mismo camino.
