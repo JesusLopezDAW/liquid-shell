@@ -198,7 +198,16 @@ impl Text {
         Some(f)
     }
 
+    /// Texto de liquid-shell, en el idioma elegido.
     pub fn draw(&self, rt: &ID2D1RenderTarget, fmt: &IDWriteTextFormat, text: &str, rect: D2D_RECT_F, brush: &ID2D1SolidColorBrush) {
+        if crate::idioma::ingles() {
+            return self.draw_tal_cual(rt, fmt, &crate::idioma::traducir(text), rect, brush);
+        }
+        self.draw_tal_cual(rt, fmt, text, rect, brush);
+    }
+
+    /// Texto que no es nuestro (canciones, carpetas, lo que escribe el usuario): no se traduce.
+    pub fn draw_tal_cual(&self, rt: &ID2D1RenderTarget, fmt: &IDWriteTextFormat, text: &str, rect: D2D_RECT_F, brush: &ID2D1SolidColorBrush) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             rt.DrawText(&wide, fmt, &rect, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -207,6 +216,14 @@ impl Text {
 
     /// Tamaño que ocupa un texto (multilínea) con un ancho máximo.
     pub fn measure(&self, fmt: &IDWriteTextFormat, text: &str, max_w: f32) -> (f32, f32) {
+        if crate::idioma::ingles() {
+            return self.measure_tal_cual(fmt, &crate::idioma::traducir(text), max_w);
+        }
+        self.measure_tal_cual(fmt, text, max_w)
+    }
+
+    /// Lo que ocupa un texto dibujado con `draw_tal_cual`.
+    pub fn measure_tal_cual(&self, fmt: &IDWriteTextFormat, text: &str, max_w: f32) -> (f32, f32) {
         unsafe {
             let wide: Vec<u16> = text.encode_utf16().collect();
             let Ok(layout) = self.dw.CreateTextLayout(&wide, fmt, max_w, 10_000.0) else { return (0.0, 0.0) };

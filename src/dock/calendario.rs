@@ -242,7 +242,9 @@ impl Dock {
 
             // Días de la semana y seis filas fijas: el panel no cambia de alto de un mes a otro.
             let y = top + CAB_H * s;
-            for (i, d) in ["L", "M", "X", "J", "V", "S", "D"].iter().enumerate() {
+            let iniciales = crate::idioma::INICIALES[usize::from(crate::idioma::ingles())];
+            for i in 0..7 {
+                let d = iniciales[(i + 1) % 7];
                 let x = l + i as f32 * CELDA.0 * s;
                 let rc = D2D_RECT_F { left: x, top: y, right: x + CELDA.0 * s, bottom: y + SEMANA_H * s };
                 self.label(&rt, &brush, d, rc, 11.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER, muted);

@@ -598,7 +598,7 @@ impl Estado {
         let mut ancho = ANCHO.0;
         if let Some(f) = self.text.line(13.0, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
             for x in &filas {
-                ancho = ancho.max(self.text.measure(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 40.0 + ACCION + 28.0);
+                ancho = ancho.max(self.text.measure_tal_cual(&f, &x.nombre, 1000.0).0 + PAD * 2.0 + 40.0 + ACCION + 28.0);
             }
         }
         let w = (ancho.min(ANCHO.1) * s).round() as i32;
@@ -686,7 +686,7 @@ impl Estado {
                 brush.SetColor(&ink(fuerza));
                 if let Some(t) = if destino || camino { &fuerte } else { &texto } {
                     let fin = 28.0 + if cae { ACCION } else { 0.0 };
-                    self.text.draw(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 40.0 * s, right: r.right - fin * s, ..r }, &brush);
+                    self.text.draw_tal_cual(&rt, t, &f.nombre, D2D_RECT_F { left: r.left + 40.0 * s, right: r.right - fin * s, ..r }, &brush);
                 }
                 if let (true, Some(t)) = (cae, &pequeno) {
                     let fin = if f.hijos { 28.0 } else { 12.0 };
@@ -1015,6 +1015,7 @@ pub fn ayudante(inicio: POINT) -> windows::core::Result<()> {
             crate::config::Tema::Auto => crate::config::windows_light(),
         });
         gfx::set_acento(gfx::ACENTOS[cfg.acento]);
+        crate::idioma::elegir(crate::config::IDIOMAS[cfg.idioma]);
         crate::glasswin::animar(cfg.animaciones);
 
         let hinst = GetModuleHandleW(None)?;

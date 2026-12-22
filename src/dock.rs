@@ -466,6 +466,7 @@ impl Dock {
             crate::config::Tema::Auto => crate::config::windows_light(),
         });
         gfx::set_acento(gfx::ACENTOS[cfg.acento]);
+        crate::idioma::elegir(crate::config::IDIOMAS[cfg.idioma]);
         crate::claude::set_enabled(cfg.claude);
         let comp = Comp::new()?;
         let glass = GlassWindow::new(&comp, hwnd, Color { A: 150, R: 22, G: 22, B: 26 })?;
@@ -2934,7 +2935,7 @@ impl Dock {
             let chart_top = y + 22.0;
             let chart_h = 46.0;
             let max = bars.iter().map(|d| d.tokens).max().unwrap_or(0).max(1) as f32;
-            let letters = ["D", "L", "M", "X", "J", "V", "S"];
+            let letters = crate::idioma::INICIALES[usize::from(crate::idioma::ingles())];
             let slot = (r - l) / 7.0;
             for (i, d) in bars.iter().enumerate().take(7) {
                 let x0 = l + slot * i as f32 + 5.0 * s;
@@ -3279,13 +3280,13 @@ impl Dock {
             }
             brush.SetColor(&fg);
             if let Some(f) = self.text.line(16.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                self.text.draw(&rt, &f, &m.title, line(26.0, 24.0), &brush);
+                self.text.draw_tal_cual(&rt, &f, &m.title, line(26.0, 24.0), &brush);
             }
             brush.SetColor(&muted);
             if let Some(f) = self.text.line(13.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
-                self.text.draw(&rt, &f, &m.artist, line(50.0, 18.0), &brush);
+                self.text.draw_tal_cual(&rt, &f, &m.artist, line(50.0, 18.0), &brush);
                 if !m.album.is_empty() && m.album != m.title {
-                    self.text.draw(&rt, &f, &m.album, line(68.0, 18.0), &brush);
+                    self.text.draw_tal_cual(&rt, &f, &m.album, line(68.0, 18.0), &brush);
                 }
             }
 
@@ -3449,11 +3450,11 @@ impl Dock {
                     let tr = D2D_RECT_F { left: mc.left + 12.0 * s, top: ar.bottom + 6.0 * s, right: mc.right - 10.0 * s, bottom: ar.bottom + 22.0 * s };
                     if let Some(f) = self.text.line(12.0 * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&fg);
-                        self.text.draw(&rt, &f, &m.title, tr, &brush);
+                        self.text.draw_tal_cual(&rt, &f, &m.title, tr, &brush);
                     }
                     if let Some(f) = self.text.line(11.0 * s, 500, DWRITE_TEXT_ALIGNMENT_LEADING) {
                         brush.SetColor(&muted);
-                        self.text.draw(&rt, &f, &m.artist, D2D_RECT_F { top: tr.bottom - 2.0 * s, bottom: tr.bottom + 14.0 * s, ..tr }, &brush);
+                        self.text.draw_tal_cual(&rt, &f, &m.artist, D2D_RECT_F { top: tr.bottom - 2.0 * s, bottom: tr.bottom + 14.0 * s, ..tr }, &brush);
                     }
                     let cy = mc.bottom - 18.0 * s;
                     let cx = (mc.left + mc.right) / 2.0;

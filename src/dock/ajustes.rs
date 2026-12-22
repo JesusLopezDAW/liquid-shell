@@ -44,6 +44,7 @@ pub enum Seg {
     IslaMax,
     IslaForma,
     Tema,
+    Idioma,
     Refresco,
     /// En qué pantalla sale el dock / la isla (0 = todas).
     DockPant,
@@ -226,6 +227,7 @@ impl Dock {
                 Tema::Claro => 1,
                 Tema::Auto => 2,
             },
+            Seg::Idioma => self.cfg.idioma,
             Seg::Refresco => match self.cfg.refresco {
                 5 => 1,
                 10 => 2,
@@ -261,7 +263,7 @@ impl Dock {
             }
             moving |= p.paso(dt) | l.paso(dt);
         }
-        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Refresco, Seg::DockPant, Seg::IslaPant] {
+        for seg in [Seg::IslaMax, Seg::IslaForma, Seg::Tema, Seg::Idioma, Seg::Refresco, Seg::DockPant, Seg::IslaPant] {
             let target = self.seg_index(seg) as f32;
             let x = self.segs.entry(seg).or_insert(gfx::Muelle::apple(target, 0.5, 0.2, 0.002));
             x.o = target;
@@ -343,6 +345,13 @@ impl Dock {
             Hit::Seg(Seg::Tema, n) => {
                 self.cfg.tema = [Tema::Oscuro, Tema::Claro, Tema::Auto][n.min(2)];
                 self.apply_settings();
+            }
+            Hit::Seg(Seg::Idioma, n) => {
+                self.cfg.idioma = n.min(2);
+                crate::idioma::elegir(crate::config::IDIOMAS[self.cfg.idioma]);
+                self.apply_settings();
+                self.invalidate_todas();
+                self.widgets_repintar();
             }
             Hit::Seg(Seg::Refresco, n) => {
                 self.cfg.refresco = [2, 5, 10][n.min(2)];
@@ -436,7 +445,10 @@ impl Dock {
             let mut y = PANEL_PAD * s;
             let head = D2D_RECT_F { left: l, top: y, right: r, bottom: y + 22.0 * s };
             self.label(&rt, &brush, "Configuración", head, 15.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING, fg);
-            self.label(&rt, &brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), head, 11.5, 500, DWRITE_TEXT_ALIGNMENT_TRAILING, muted);
+            self.label(&rt, &brush, &format!("liquid-shell {}", env!("CARGO_PKG_VERSION")), D2D_RECT_F { left: l + 116.0 * s, top: y + 2.0 * s, ..head }, 11.5, 500, DWRITE_TEXT_ALIGNMENT_LEADING, muted);
+            // Idioma, en la cabecera: así no hace falta otra tarjeta.
+            let segr = D2D_RECT_F { left: r - 216.0 * s, top: y - 4.0 * s, right: r, bottom: y + 22.0 * s };
+            self.segmented(&rt, &brush, segr, Seg::Idioma, &["Auto", "Español", "English"], self.cfg.idioma, true);
             y += 30.0 * s;
             y = self.draw_novedades(&rt, &brush, l, y, r - l);
             let n = self.cuentas.len();

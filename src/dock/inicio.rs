@@ -357,7 +357,7 @@ fn buscar(texto: &str, apps: &[App], docs: &[Doc]) -> Vec<Fila> {
     out.extend(mejores(&q, apps.iter().map(|a| a.busca.as_str()), 8).into_iter().map(Fila::App));
     if q.len() > 2 {
         // Detrás de las apps: que un Intro rápido no apague el PC.
-        out.extend(Energia::TODAS.into_iter().filter(|e| normalizar(e.nombre()).starts_with(&q)).map(Fila::Energia));
+        out.extend(Energia::TODAS.into_iter().filter(|e| normalizar(e.nombre()).starts_with(&q) || crate::idioma::ingles() && crate::idioma::traducir(e.nombre()).to_lowercase().starts_with(&q)).map(Fila::Energia));
     }
     out.extend(mejores(&q, docs.iter().map(|d| d.busca.as_str()), 5).into_iter().map(Fila::Doc));
     out.push(Fila::Archivos);
@@ -826,7 +826,7 @@ impl Dock {
     fn inicio_x(&mut self, n: usize) -> f32 {
         let t = self.ini.texto.hasta(n);
         match self.inicio_letra_campo() {
-            Some(f) if !t.is_empty() => self.text.measure(&f, &t, 100_000.0).0,
+            Some(f) if !t.is_empty() => self.text.measure_tal_cual(&f, &t, 100_000.0).0,
             _ => 0.0,
         }
     }
@@ -1230,7 +1230,7 @@ impl Dock {
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: m, radiusX: 3.0 * s, radiusY: 3.0 * s }, &brush);
                 }
                 brush.SetColor(&fg);
-                self.text.draw(&rt, &f, &texto, D2D_RECT_F { left: x0, right: x0 + ancho + 8.0 * s, ..campo }, &brush);
+                self.text.draw_tal_cual(&rt, &f, &texto, D2D_RECT_F { left: x0, right: x0 + ancho + 8.0 * s, ..campo }, &brush);
                 // Con una casilla elegida o algo seleccionado, sin cursor (como en Windows).
                 if self.ini.parpadeo.is_multiple_of(2) && self.ini.foco.is_none() && sel.is_empty() {
                     let cx = x0 + cur;

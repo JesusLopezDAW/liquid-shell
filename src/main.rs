@@ -23,6 +23,7 @@ mod cuentas;
 mod cursor;
 mod medidor;
 mod icons;
+mod idioma;
 mod jumplist;
 mod linea;
 mod media;
