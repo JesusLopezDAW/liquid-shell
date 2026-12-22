@@ -9,6 +9,7 @@ import math
 import os
 import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cursores import blend, cov, dib, sd_circle, sd_rrect  # noqa: E402
@@ -76,11 +77,28 @@ def render(size):
     return img
 
 
+def png(img):
+    """La misma imagen en PNG: sin comprimir, la de 256 px ocupaba 264 KB y va dos veces en el instalador."""
+    size = len(img)
+    raw = bytearray()
+    for row in img:
+        raw.append(0)
+        for r, g, b, a in row:
+            raw += bytes(max(0, min(255, round(v * 255))) for v in (r, g, b, a))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+
+
 def main():
     entries, blobs = b"", b""
     offset = 6 + 16 * len(SIZES)
     for s in SIZES:
-        data = dib(render(s))
+        # Las pequeñas, sin comprimir: algunos programas no entienden un PNG por debajo de 256 px.
+        data = png(render(s)) if s == 256 else dib(render(s))
         entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset)
         blobs += data
         offset += len(data)
